@@ -188,7 +188,7 @@ for i, folds_file in enumerate(sorted(glob.glob(os.path.join(CSV_FOLDER, options
 			estimators = [
 				('maxabs', MaxAbsScaler(copy=False)),
 				('lr',
-					LogisticRegression(solver="liblinear", max_iter=options.iter, C=options.C),
+					LogisticRegression(solver="saga", max_iter=options.iter, C=options.C),
 				)
 			]
 			print("Preparing to fit pipeline")
