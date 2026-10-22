@@ -22,13 +22,17 @@ from joblib import Parallel, delayed
 import dataio
 import json
 
+from gpu_fm import GPUFMClassifier
+
 # Use RAPIDS/cuML when installed with a working CUDA device; keep CPU support.
 try:
 	import cupy as cp
 	from cupyx.scipy.sparse import csr_matrix as cupy_csr_matrix
 	from cuml.linear_model import LogisticRegression as CudaLogisticRegression
 	CUDA_AVAILABLE = cp.cuda.runtime.getDeviceCount() > 0
-except Exception:
+	print("CUDA AVAILABLE")
+except Exception as e:
+	print("CUDA NOT AVAILABLE\n\n", e, "\n")
 	CUDA_AVAILABLE = False
 
 # Location of libFM's compiled binary file
@@ -232,12 +236,25 @@ for i, folds_file in enumerate(sorted(glob.glob(os.path.join(CSV_FOLDER, options
 				grouping = arr_of_grouping
 			else:
 				grouping = None
+			
 			transformer = MaxAbsScaler(copy=False).fit(X_train)
-			fm = pywFM.FM(**params)
-			model = fm.run(transformer.transform(X_train), y_train,
-						   transformer.transform(X_test), y_test)
-			y_pred_test = np.array(model.predictions)
-			model.rlog.to_csv(os.path.join(EXPERIMENT_FOLDER, str(i), 'rlog.csv'))
+
+			X_train_scaled = transformer.transform(X_train).tocsr()
+			X_test_scaled = transformer.transform(X_test).tocsr()
+
+			fm = GPUFMClassifier(
+				n_factors=options.d,
+				epochs=options.iter,
+				lr=1e-2,
+				device="cuda",
+			)
+
+			fm.fit(X_train_scaled, y_train)
+			y_pred_test = fm.predict_proba(X_test_scaled)
+			rlog_path = os.path.join(
+				EXPERIMENT_FOLDER, str(i), "rlog.csv"
+			)
+			fm.rlog.to_csv(rlog_path, index=False)
 		
 		print(y_test)
 		print(y_pred_test)

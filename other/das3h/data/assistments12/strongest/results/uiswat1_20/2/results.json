@@ -1,0 +1,33 @@
+{
+    "date": "2026-10-22 22:49:57.009303",
+    "args": {
+        "X_file": "data/assistments12/X-uiswat1.npz",
+        "dataset": "assistments12",
+        "generalization": "strongest",
+        "d": 20,
+        "C": 1.0,
+        "grid_search": false,
+        "feature_grouping": false,
+        "iter": 300,
+        "users": true,
+        "items": true,
+        "skills": true,
+        "wins": true,
+        "fails": false,
+        "attempts": true,
+        "tw_kc": true,
+        "tw_items": false
+    },
+    "legends": {
+        "short": "uiswat1_20",
+        "full": "DAS3H: users, items, skills, wins, attempts, tw_kc d = 20",
+        "latex": "DAS3H: users, items, skills, wins, attempts, tw_kc"
+    },
+    "metrics": {
+        "ACC": 0.7586547791223477,
+        "AUC": 0.7798355810502029,
+        "NLL": 0.5013551712036133,
+        "RMSE": 0.40666956509992974
+    },
+    "elapsed_time": 62.69
+}
