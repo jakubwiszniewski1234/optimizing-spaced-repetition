@@ -22,9 +22,18 @@ from joblib import Parallel, delayed
 import dataio
 import json
 
+# Use RAPIDS/cuML when installed with a working CUDA device; keep CPU support.
+try:
+	import cupy as cp
+	from cupyx.scipy.sparse import csr_matrix as cupy_csr_matrix
+	from cuml.linear_model import LogisticRegression as CudaLogisticRegression
+	CUDA_AVAILABLE = cp.cuda.runtime.getDeviceCount() > 0
+except Exception:
+	CUDA_AVAILABLE = False
+
 # Location of libFM's compiled binary file
 os.environ['LIBFM_PATH'] = os.path.join(os.path.dirname(__file__),
-                                        '../libfm/bin/')
+                                        'libfm/bin/')
 
 parser = argparse.ArgumentParser(description='Run DAS3H and other student models.')
 parser.add_argument('X_file', type=str, nargs='?')
@@ -74,13 +83,7 @@ params = {
 }
 
 def evaluate_logistic_c(c, X_train, y_train, X_test, y_test, max_iter):
-	estimators = [
-		('maxabs', MaxAbsScaler(copy=False)),
-		('lr', LogisticRegression(solver="saga", max_iter=max_iter, C=c))
-	]
-	pipe = Pipeline(estimators)
-	pipe.fit(X_train, y_train)
-	y_pred_test = pipe.predict_proba(X_test)[:, 1]
+	y_pred_test = predict_logistic(c, X_train, y_train, X_test, y_test, max_iter)
 	return (
 		c,
 		roc_auc_score(y_test, y_pred_test),
@@ -88,6 +91,32 @@ def evaluate_logistic_c(c, X_train, y_train, X_test, y_test, max_iter):
 		log_loss(y_test, y_pred_test),
 		accuracy_score(y_test, np.round(y_pred_test))
 	)
+
+
+def predict_logistic(c, X_train, y_train, X_test, y_test, max_iter):
+	"""Fit logistic regression on CUDA if available, otherwise use sklearn."""
+	global CUDA_AVAILABLE
+	if CUDA_AVAILABLE:
+		try:
+			scaler = MaxAbsScaler(copy=True).fit(X_train)
+			X_train_gpu = cupy_csr_matrix(scaler.transform(X_train))
+			X_test_gpu = cupy_csr_matrix(scaler.transform(X_test))
+			model = CudaLogisticRegression(C=c, max_iter=max_iter, output_type='numpy')
+			model.fit(X_train_gpu, cp.asarray(y_train))
+			predictions = model.predict_proba(X_test_gpu)[:, 1]
+			if isinstance(predictions, cp.ndarray):
+				predictions = cp.asnumpy(predictions)
+			return np.asarray(predictions)
+		except Exception as exc:
+			print('CUDA logistic regression failed; using CPU instead:', exc)
+			CUDA_AVAILABLE = False
+
+	pipe = Pipeline([
+		('maxabs', MaxAbsScaler(copy=False)),
+		('lr', LogisticRegression(solver="saga", max_iter=max_iter, C=c))
+	])
+	pipe.fit(X_train, y_train)
+	return pipe.predict_proba(X_test)[:, 1]
 
 if options.grid_search:
 	dict_of_auc = defaultdict(lambda: [])
@@ -154,10 +183,17 @@ for i, folds_file in enumerate(sorted(glob.glob(os.path.join(CSV_FOLDER, options
 			c_values = [1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, 10]
 			for c in c_values:
 				print('fitting for c={}...'.format(c))
-			results = Parallel(n_jobs=-1)(
-				delayed(evaluate_logistic_c)(c, X_train, y_train, X_test, y_test, options.iter)
-				for c in c_values
-			)
+			if CUDA_AVAILABLE:
+				# Multiple processes competing for one GPU are usually slower.
+				results = [
+					evaluate_logistic_c(c, X_train, y_train, X_test, y_test, options.iter)
+					for c in c_values
+				]
+			else:
+				results = Parallel(n_jobs=-1)(
+					delayed(evaluate_logistic_c)(c, X_train, y_train, X_test, y_test, options.iter)
+					for c in c_values
+				)
 			for c, auc, rmse, nll, acc in results:
 				dict_of_auc[c].append(auc)
 				dict_of_rmse[c].append(rmse)
@@ -185,18 +221,13 @@ for i, folds_file in enumerate(sorted(glob.glob(os.path.join(CSV_FOLDER, options
 		if options.d == 0:
 			print("Liczba klas do wytrenowania:", len(np.unique(y_train)))
 			print('fitting...')
-			estimators = [
-				('maxabs', MaxAbsScaler(copy=False)),
-				('lr',
-					LogisticRegression(solver="saga", max_iter=options.iter, C=options.C),
-				)
-			]
-			print("Preparing to fit pipeline")
-			pipe = Pipeline(estimators)
-			pipe.fit(X_train, y_train)
-			print("Pipeline printed")
-			y_pred_test = pipe.predict_proba(X_test)[:, 1]
+			print("Preparing to fit logistic regression")
+			y_pred_test = predict_logistic(
+				options.C, X_train, y_train, X_test, y_test, options.iter
+			)
+			print("Logistic regression fitted")
 		else:
+			print(f"d={options.d}")
 			if options.feature_grouping:
 				grouping = arr_of_grouping
 			else:
