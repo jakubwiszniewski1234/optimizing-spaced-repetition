@@ -1,0 +1,33 @@
+{
+    "date": "2026-10-24 22:00:57.595472",
+    "args": {
+        "X_file": "data/assistments12/X-sa.npz",
+        "dataset": "assistments12",
+        "generalization": "strongest",
+        "d": 5,
+        "C": 1.0,
+        "grid_search": false,
+        "feature_grouping": false,
+        "iter": 300,
+        "users": false,
+        "items": false,
+        "skills": true,
+        "wins": false,
+        "fails": false,
+        "attempts": true,
+        "tw_kc": false,
+        "tw_items": false
+    },
+    "legends": {
+        "short": "sa_5",
+        "full": "AFM: skills, attempts d = 5",
+        "latex": "AFM: skills, attempts"
+    },
+    "metrics": {
+        "ACC": 0.6980345132230957,
+        "AUC": 0.6103688800362361,
+        "NLL": 0.597430408000946,
+        "RMSE": 0.4523352449240148
+    },
+    "elapsed_time": 12.48
+}

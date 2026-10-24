@@ -1,0 +1,33 @@
+{
+    "date": "2026-10-24 21:37:47.416329",
+    "args": {
+        "X_file": "data/assistments12/X-uiwat2.npz",
+        "dataset": "assistments12",
+        "generalization": "strongest",
+        "d": 0,
+        "C": 1.0,
+        "grid_search": false,
+        "feature_grouping": false,
+        "iter": 300,
+        "users": true,
+        "items": true,
+        "skills": false,
+        "wins": true,
+        "fails": false,
+        "attempts": true,
+        "tw_kc": false,
+        "tw_items": true
+    },
+    "legends": {
+        "short": "uiwat2_0",
+        "full": "DASH: users, items, wins, attempts, tw_items d = 0",
+        "latex": "DASH: users, items, wins, attempts, tw_items"
+    },
+    "metrics": {
+        "ACC": 0.7446646414230423,
+        "AUC": 0.7576534823476009,
+        "NLL": 0.5192150966135408,
+        "RMSE": 0.4156733414687895
+    },
+    "elapsed_time": 2.069
+}

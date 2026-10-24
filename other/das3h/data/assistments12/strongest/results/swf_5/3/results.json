@@ -1,0 +1,33 @@
+{
+    "date": "2026-10-24 21:52:44.938452",
+    "args": {
+        "X_file": "data/assistments12/X-swf.npz",
+        "dataset": "assistments12",
+        "generalization": "strongest",
+        "d": 5,
+        "C": 1.0,
+        "grid_search": false,
+        "feature_grouping": false,
+        "iter": 300,
+        "users": false,
+        "items": false,
+        "skills": true,
+        "wins": true,
+        "fails": true,
+        "attempts": false,
+        "tw_kc": false,
+        "tw_items": false
+    },
+    "legends": {
+        "short": "swf_5",
+        "full": "PFA: skills, wins, fails d = 5",
+        "latex": "PFA: skills, wins, fails"
+    },
+    "metrics": {
+        "ACC": 0.7046430612132047,
+        "AUC": 0.6590256758837189,
+        "NLL": 0.5817686319351196,
+        "RMSE": 0.44486625799350576
+    },
+    "elapsed_time": 15.097
+}

@@ -1,0 +1,33 @@
+{
+    "date": "2026-10-24 21:45:07.261641",
+    "args": {
+        "X_file": "data/assistments12/X-ui.npz",
+        "dataset": "assistments12",
+        "generalization": "strongest",
+        "d": 20,
+        "C": 1.0,
+        "grid_search": false,
+        "feature_grouping": false,
+        "iter": 300,
+        "users": true,
+        "items": true,
+        "skills": false,
+        "wins": false,
+        "fails": false,
+        "attempts": false,
+        "tw_kc": false,
+        "tw_items": false
+    },
+    "legends": {
+        "short": "ui_20",
+        "full": "MIRTb: users, items d = 20",
+        "latex": "MIRTb: users, items"
+    },
+    "metrics": {
+        "ACC": 0.7102740862256465,
+        "AUC": 0.7290636279233274,
+        "NLL": 0.5630010962486267,
+        "RMSE": 0.43559615536373264
+    },
+    "elapsed_time": 16.017
+}

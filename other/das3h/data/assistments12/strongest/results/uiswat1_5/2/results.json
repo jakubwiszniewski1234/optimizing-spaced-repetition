@@ -1,5 +1,5 @@
 {
-    "date": "2026-10-22 22:44:45.065622",
+    "date": "2026-10-24 21:23:01.156638",
     "args": {
         "X_file": "data/assistments12/X-uiswat1.npz",
         "dataset": "assistments12",
@@ -24,10 +24,10 @@
         "latex": "DAS3H: users, items, skills, wins, attempts, tw_kc"
     },
     "metrics": {
-        "ACC": 0.7553338337330429,
-        "AUC": 0.775308585031818,
-        "NLL": 0.5058464407920837,
-        "RMSE": 0.4088410863383552
+        "ACC": 0.7551049924024679,
+        "AUC": 0.7757709663060717,
+        "NLL": 0.505332887172699,
+        "RMSE": 0.40860456594589867
     },
-    "elapsed_time": 58.701
+    "elapsed_time": 58.585
 }
