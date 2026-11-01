@@ -3,17 +3,24 @@ from pathlib import Path
 
 DATA_FOLDER = "../data/"
 
+DS_ASSISTMENTS = "assistments12.csv"
+
 DS_MAIMEMO_RAW = "opensource_dataset.tsv"
 DS_MAIMEMO_DIFFICULTY = "opensource_dataset_difficulty.tsv"
 DS_MAIMEMO_FORGETTING_CURVE = "opensource_dataset_forgetting_curve.tsv"
 
-def loadDataset(fileName: str, directory: str | Path = DATA_FOLDER) -> pd.DataFrame:
-    datasetPath = str(directory) + fileName
+def has_format(data_name:str):
+    return(len(data_name.split(".")) > 1)
     
-    try:
-        dataset = pd.read_csv(datasetPath, sep='\t')
-        return dataset
-    except FileNotFoundError:
-        print(f"File {datasetPath} not found.")
-        print(f"MaiMemo open-source datasets: https://dataverse.harvard.edu/dataset.xhtml?persistentId=doi:10.7910/DVN/VAGUL0")
-        raise
+def format(data_name:str):
+    if has_format(data_name): return data_name
+    return data_name + ".csv"
+
+pd.read_xlsx = pd.read_excel
+
+def read(file_path:str):
+    ext = file_path.split(".")[-1]
+    return getattr(pd, f"read_{ext}")(file_path)
+
+def load_dataset(data_name: str, directory: str | Path = DATA_FOLDER) -> pd.DataFrame:
+    return read(str(directory) + format(data_name))
