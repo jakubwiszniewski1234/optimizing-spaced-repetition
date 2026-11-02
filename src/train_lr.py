@@ -8,25 +8,24 @@ from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score
 try:
     from cuml.linear_model import LogisticRegression as GPULogisticRegression
     import cupy as cp
-    USE_GPU = True
+    import cupyx.scipy.sparse as cps
     print("Wykorzystuję GPU (NVIDIA RAPIDS cuML)...")
-except ImportError:
+    USE_GPU = True
+except:
     from sklearn.linear_model import LogisticRegression as CPULogisticRegression
     USE_GPU = False
     print("Brak RAPIDS/cuML. Automatyczny powrót do CPU (scikit-learn)...")
 
 
 def compute_metrics(y_pred, y):
-    # Przekształcenie CuPy array na NumPy if na GPU
-    if hasattr(y_pred, "get"):
-        y_pred = y_pred.get()
-    if hasattr(y, "get"):
-        y = y.get()
-        
+    y_pred = np.asarray(y_pred)
+    y = np.asarray(y)
+
     acc = accuracy_score(y, np.round(y_pred))
     auc = roc_auc_score(y, y_pred)
     nll = log_loss(y, y_pred)
     mse = brier_score_loss(y, y_pred)
+
     return acc, auc, nll, mse
 
 
@@ -58,21 +57,25 @@ if __name__ == "__main__":
     print("Trenowanie modelu...")
 
     if USE_GPU:
-        X_train_gpu = cp.sparse.csr_matrix(X_train, dtype=cp.float32)
-        y_train_gpu = cp.array(y_train, dtype=cp.float32)
-        
-        X_test_gpu = cp.sparse.csr_matrix(X_test, dtype=cp.float32)
+        X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
+        X_test_gpu = cps.csr_matrix(X_test, dtype=cp.float32)
 
-        model = GPULogisticRegression(max_iter=args.iter, C=1.0)
+        y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
+
+        model = GPULogisticRegression(
+            max_iter=args.iter,
+            C=1.0
+        )
+
         model.fit(X_train_gpu, y_train_gpu)
 
-        y_pred_train = model.predict_proba(X_train_gpu)[:, 1]
-        y_pred_test = model.predict_proba(X_test_gpu)[:, 1]
+        y_pred_train = cp.asnumpy(
+            model.predict_proba(X_train_gpu)[:, 1]
+        )
 
-        if hasattr(y_pred_train, "get"):
-            y_pred_train = y_pred_train.get()
-        if hasattr(y_pred_test, "get"):
-            y_pred_test = y_pred_test.get()
+        y_pred_test = cp.asnumpy(
+            model.predict_proba(X_test_gpu)[:, 1]
+        )
 
     else:
         model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
