@@ -4,7 +4,6 @@ import pandas as pd
 from scipy.sparse import load_npz, csr_matrix
 from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score_loss
 
-# Import cuML z automatycznym spakowaniem na GPU (RAPIDS)
 try:
     from cuml.linear_model import LogisticRegression as GPULogisticRegression
     import cupy as cp
