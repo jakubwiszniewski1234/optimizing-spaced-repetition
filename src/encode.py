@@ -1,9 +1,6 @@
 from prepare_data import Prepare
 import datasets
 
-class Encode:
-    def __init__(self, prepare:Prepare):
-        self.Q_mat = prepare.Q_mat
 
 import os
 import argparse
