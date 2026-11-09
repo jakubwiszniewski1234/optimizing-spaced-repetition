@@ -10,8 +10,10 @@ try:
     import cudf
     from cuml.preprocessing import OneHotEncoder as cuOneHotEncoder
     CUDA_AVAILABLE = True
+    print("Using GPU")
 except ImportError:
     CUDA_AVAILABLE = False
+    print("Using CPU")
 
 
 class TimeWindowQueue:
@@ -330,12 +332,33 @@ class Encoder:
             matrices.append(self.xpsparse.csr_matrix(i_encoded))
             
         if 's' in self.active_features:
-            item_ids = self.df['item_id'].values
-            if self.device == 'cuda':
-                skills = self.xp.array(self.Q_mat, dtype=self.xp.float32)[item_ids]
+            import scipy.sparse as sps
+            import numpy as np
+            
+            # 1. Explicitly move item_ids to the CPU
+            item_ids_raw = self.df['item_id'].values
+            if hasattr(item_ids_raw, 'get'):
+                item_ids_cpu = item_ids_raw.get()
+            elif hasattr(item_ids_raw, 'to_numpy'):
+                item_ids_cpu = item_ids_raw.to_numpy()
             else:
-                skills = self.Q_mat[item_ids]
-            matrices.append(self.xpsparse.csr_matrix(skills))
+                item_ids_cpu = np.array(item_ids_raw)
+                
+            # 2. Explicitly move Q_mat to the CPU
+            if hasattr(self.Q_mat, 'get'):
+                Q_mat_cpu = self.Q_mat.get()
+            else:
+                Q_mat_cpu = np.array(self.Q_mat)
+                
+            # 3. Create the base sparse matrix on the CPU
+            Q_sparse_cpu = sps.csr_matrix(Q_mat_cpu, dtype=np.float32)
+            
+            # 4. Perform sparse indexing on the CPU
+            # This directly outputs a sparse matrix, completely avoiding the 6GB dense allocation
+            skills_sparse_cpu = Q_sparse_cpu[item_ids_cpu]
+            
+            # 5. Push the resulting sparse matrix directly into GPU memory
+            matrices.append(self.xpsparse.csr_matrix(skills_sparse_cpu))
             
         return matrices
 

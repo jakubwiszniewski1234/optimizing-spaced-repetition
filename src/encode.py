@@ -205,7 +205,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
 
-    data_path = datasets.DATA_FOLDER + "assistments12/"
+    data_path = datasets.DATA_FOLDER + args.dataset + "/"
 
     df = pd.read_csv(os.path.join(data_path, 'preprocessed_data.csv'), sep="\t")
     df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
