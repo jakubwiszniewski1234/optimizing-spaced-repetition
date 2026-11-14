@@ -9,6 +9,7 @@ import pandas as pd
 from scipy import sparse
 from collections import defaultdict
 from sklearn.preprocessing import OneHotEncoder
+import glob
 
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -47,6 +48,7 @@ def phi(x):
 
 
 WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24 * 7, 3600 * 24, 3600]
+WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24 * 7, 3600 * 24 * 1, 3600]
 NUM_WINDOWS = len(WINDOW_LENGTHS) + 1
 
 
@@ -56,7 +58,7 @@ import numpy as np
 from scipy import sparse
 from sklearn.preprocessing import OneHotEncoder
 
-def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chunks", chunk_size=5000):
+def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chunks", chunk_size=10000):
     os.makedirs(output_dir, exist_ok=True)
     
     num_items, num_skills = Q_mat.shape
@@ -87,6 +89,7 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
     saved_files = []
 
     def _process_and_save_chunk(group_batch, c_idx):
+        print(f"Running process and save chunk. Chunk no. {chunk_index}")
         features_list = defaultdict(list)
 
         for user_id, df_user_df in group_batch:
@@ -241,20 +244,33 @@ if __name__ == "__main__":
 
     data_path = datasets.DATA_FOLDER + args.dataset + "/"
 
+    print("Loading dataset")
     df = pd.read_csv(os.path.join(data_path, 'preprocessed_data.csv'), sep="\t")
     df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
+    print("Loading Q_mat")
     Q_mat = sparse.load_npz(os.path.join(data_path, 'q_mat.npz')).toarray()
 
+    print("Extracting features")
     all_features = ['u', 'i', 's', 'ic', 'sc', 'tc', 'w', 'a', 'tw']
     active_features = [features for features in all_features if vars(args)[features]]
     features_suffix = ''.join(active_features)
 
+    print("Running to sparse chunked")
     saved_files = df_to_sparse_disk_chunked(df, Q_mat, active_features)
 
-    def combine_sparse_chunks(saved_files, final_output_path=data_path):
+    def combine_sparse_chunks(chunk_folder="./sparse_chunks", final_output_path=data_path+f"X-{features_suffix}"):
+        saved_files = sorted(glob.glob(os.path.join(chunk_folder, "*.npz")))
+        
+        if not saved_files:
+            raise FileNotFoundError(f"No .npz files found in {chunk_folder}")
+            
+        print(f"Found {len(saved_files)} chunks. Combining...")
+
         chunks = [sparse.load_npz(f) for f in saved_files]
-        X_full = sparse.vstack(chunks).tocsr()
-        sparse.save_npz(final_output_path + f"X-{features_suffix}", X_full)
-        return X_full
+        X_full = sparse.vstack(chunks, format='csr')
+
+        sparse.save_npz(final_output_path, X_full)
+        print(f"Successfully saved combined matrix with shape {X_full.shape} to {final_output_path}")
+    
     
     combine_sparse_chunks()

@@ -67,7 +67,7 @@ if __name__ == "__main__":
 
         print("Trenowanie modelu GPU...")
         
-        gpu_iterations = 10
+        gpu_iterations = 1
         acc_train, auc_train, nll_train, mse_train = 0, 0, 0, 0
         acc_test, auc_test, nll_test, mse_test = 0, 0, 0, 0
 
@@ -128,7 +128,6 @@ if __name__ == "__main__":
         y_pred_test = model.predict_proba(X_test)[:, 1]
 
         test_df[f"LR_{features_suffix}"] = y_pred_test
-        test_df.to_csv(f'../data/{args.dataset}/preprocessed_data_test.csv', sep="\t", index=False)
 
         acc_train, auc_train, nll_train, mse_train = compute_metrics(y_pred_train, y_train)
         acc_test, auc_test, nll_test, mse_test = compute_metrics(y_pred_test, y_test)

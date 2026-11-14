@@ -216,5 +216,5 @@ class Prepare:
         if save: self.save()
 
 if __name__ == "__main__":
-    pr = Prepare("neurips2020")
+    pr = Prepare("assistments12")
     pr.prepare(save=True)

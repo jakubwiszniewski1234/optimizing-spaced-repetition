@@ -46,20 +46,15 @@ def phi(x):
     return np.log(1 + x)
 
 
-WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24 * 7, 3600 * 24, 3600]
+WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24, 3600]
 NUM_WINDOWS = len(WINDOW_LENGTHS) + 1
-
 
 def df_to_sparse(df, Q_mat, active_features):
     num_items, num_skills = Q_mat.shape
 
-    # Zamiast macierzy przetrzymujemy listy fragmentów
     features_list = defaultdict(list)
-
-    # Counters dla ciągłych okien czasowych
     counters = defaultdict(lambda: TimeWindowQueue(WINDOW_LENGTHS))
 
-    # Transformacja q-matrix na słownik
     Q_mat_dict = {i: set() for i in range(num_items)}
     for i, j in np.argwhere(Q_mat == 1):
         Q_mat_dict[i].add(j)
