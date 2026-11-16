@@ -31,9 +31,11 @@ class Prepare:
     def __init__(self, data_name:str, min_interactions:int = 10, remove_nan_skills:bool = True):
         self.data_name = data_name.split(".")[0]
         
-        # obsługa dla NeurIPS
+        # Obsługa różnych zbiorów danych
         if self.data_name.startswith("neurips"):
             self.df, self.data_path = self._load_neurips_data()
+        elif self.data_name.startswith("algebra"):
+            self.df, self.data_path = self._load_algebra_data()
         else:
             self.df = datasets.load_dataset(data_name)
             self.data_path = datasets.DATA_FOLDER + self.data_name + "/"
@@ -41,6 +43,53 @@ class Prepare:
         self.min_interactions = min_interactions
         self._handle_nan_skills = (self._remove_nan_skills if remove_nan_skills else self._swap_nan_skills)
 
+    def _load_algebra_data(self):
+        BASE_DIR = Path(__file__).resolve().parent.parent
+        data_folder = BASE_DIR / "data" 
+        
+        # Folder docelowy na wygenerowane macierze i pliki CSV
+        out_folder = data_folder / self.data_name
+        if not os.path.exists(out_folder):
+            os.makedirs(out_folder)
+            
+        # Szuka głównego pliku zaczynającego się od "algebra_" bezpośrednio w data/
+        txt_files = [f for f in data_folder.glob("algebra_*.txt")]
+        if not txt_files:
+            raise FileNotFoundError(f"Nie znaleziono pliku algebra_*.txt w głównym folderze {data_folder}.")
+        file_path = txt_files[0]
+        
+        # Używamy low_memory=False ze względu na różnorodność typów w KDD Cup
+        df = pd.read_csv(file_path, sep='\t', low_memory=False)
+        
+        col_map = {
+            "Anon Student Id": "user_id",
+            "Correct First Attempt": "correct",
+            "KC(Default)": "skill_id"
+        }
+        
+        if "Step Start Time" in df.columns:
+            col_map["Step Start Time"] = "timestamp"
+        elif "First Transaction Time" in df.columns:
+            col_map["First Transaction Time"] = "timestamp"
+            
+        df = df.rename(columns=col_map)
+        
+        # W KDD Cup unikalne pytanie to kombinacja Problem Name i Step Name
+        if "Problem Name" in df.columns and "Step Name" in df.columns:
+            df["item_id"] = df["Problem Name"].astype(str) + "_" + df["Step Name"].astype(str)
+            
+        # Odfiltrowujemy braki w umiejętnościach i odpowiedziach
+        df = df.dropna(subset=["skill_id", "correct"])
+        
+        # Rzutowanie na int aby odsiać ewentualne śmieciowe stringi z kolumny correct
+        df["correct"] = pd.to_numeric(df["correct"], errors='coerce')
+        df = df.dropna(subset=["correct"])
+        
+        # Rozbijanie umiejętności rozdzielonych znakami '~~' na listę
+        df["skill_id"] = df["skill_id"].astype(str).str.split("~~")
+        
+        out_path = str(out_folder) + "/"
+        return df, out_path
 
     def _load_neurips_data(self):
         BASE_DIR = Path(__file__).resolve().parent.parent
@@ -48,7 +97,6 @@ class Prepare:
         ANS_META_PATH = BASE_DIR / "data" / "metadata" / "answer_metadata_task_1_2.csv"
         Q_META_PATH = BASE_DIR / "data" / "metadata" / "question_metadata_task_1_2.csv"
         
-        # Ścieżka, gdzie zapiszą się przetworzone pliki 
         out_path = str(BASE_DIR / "data" / self.data_name) + "/"
         if not os.path.exists(out_path):
             os.makedirs(out_path)
@@ -73,7 +121,6 @@ class Prepare:
         df = df.merge(ans_meta, on="AnswerId", how="left")
         df = df.merge(q_meta, on="QuestionId", how="left")
 
-        # Zmiana nazw na takie, jakich oczekuje klasa Prepare
         df = df.rename(columns={
             "QuestionId": "item_id",
             "UserId": "user_id",
@@ -104,10 +151,12 @@ class Prepare:
                                     "problemId": "item_id",
                                     "skill": "skill_id"})
             self.df["timestamp"] = self.df["timestamp"] - self.df["timestamp"].min()
-        elif self.data_name.startswith("neurips"):
-            # Formatowanie timestampów dla NeurIPS analogicznie jak dla assistments12
+        elif self.data_name.startswith("neurips") or self.data_name.startswith("algebra"):
+            # Formatowanie timestampów (bezpieczne parsowanie)
+            self.df["timestamp"] = pd.to_datetime(self.df["timestamp"], format="mixed", errors='coerce')
+            self.df = self.df.dropna(subset=["timestamp"])
             self.df["timestamp"] = self.df["timestamp"] - self.df["timestamp"].min()
-            self.df["timestamp"] = self.df["timestamp"].apply(lambda x: x.total_seconds() if pd.notnull(x) else 0).astype(np.int64)
+            self.df["timestamp"] = self.df["timestamp"].apply(lambda x: x.total_seconds()).astype(np.int64)
             
         return self
 
@@ -121,7 +170,6 @@ class Prepare:
         return self
     
     def _swap_nan_skills(self, value : int = -1):
-        # Poprawiono '.ix' (przestarzałe w pandas) na '.loc'
         self.df.loc[self.df["skill_id"].isnull(), "skill_id"] = value
         return self
 
@@ -142,7 +190,7 @@ class Prepare:
         return self
 
     def _sort_data(self):
-        if self.data_name in ["assistments12", "assistments17"] or self.data_name.startswith("neurips"):
+        if self.data_name in ["assistments12", "assistments17"] or self.data_name.startswith("neurips") or self.data_name.startswith("algebra"):
             self.df.sort_values(by="timestamp", inplace=True)
         elif self.data_name == "assistments09":
             self.df.sort_values(by="order_id", inplace=True)
@@ -160,7 +208,20 @@ class Prepare:
         self._handle_timestamps()
         self._remove_continous_answers()
         
-        # rozbijamy listy skilli na osobne wiersze
+        self.df = self.df.explode("skill_id")
+        self.df = self.df.dropna(subset=["skill_id"]) 
+        
+        self._remove_too_short()
+        self._handle_nan_skills()
+        self._handle_unique()
+        self._sort_data()
+
+    # --- ALGEBRA ---
+    def prepare_algebra(self):
+        self._handle_timestamps()
+        self._remove_continous_answers()
+        
+        # W Algebra I skille rozbite z formatu 'skill1~~skill2' też lądują w osobnych wierszach
         self.df = self.df.explode("skill_id")
         self.df = self.df.dropna(subset=["skill_id"]) 
         
@@ -170,7 +231,6 @@ class Prepare:
         self._sort_data()
 
     def prepare_individually(self):
-        
         getattr(self, f"prepare_{''.join((l for l in self.data_name if not l.isdigit()))}")()
 
     def build_q_matrix(self):
@@ -180,12 +240,9 @@ class Prepare:
         
         self.unique_skill_ids = np.unique(self.Q_mat, axis=0, return_inverse=True)[1]
         
-        # Aktualizacja skill_id uzytkownikow na unikalne profile z Q-matrix (wymagane w DAS3H)
         item_to_skill_map = pd.Series(self.unique_skill_ids, index=np.arange(len(self.unique_skill_ids))).to_dict()
         self.df["skill_id"] = self.df["item_id"].map(item_to_skill_map)
         
-        # Ponieważ explode stworzyło duplikaty tych samych interakcji, usuwamy je 
-        # (DAS3H iteruje po interakcjach, wiec jedno pytanie = jedna interakcja = wektor skilli w Q-matrix)
         self.df = self.df.drop_duplicates(subset=["user_id", "item_id", "timestamp"])
 
     def split(self, train_split:float = 0.8):
@@ -215,6 +272,10 @@ class Prepare:
         self.df_train, self.df_test = self.split()
         if save: self.save()
 
+
 if __name__ == "__main__":
-    pr = Prepare("assistments12")
+    # Do przeliczenia zbioru wywołaj klasę z odpowiednim stringiem
+    # pr = Prepare("neurips2020")
+    # pr = Prepare("assistments12")
+    pr = Prepare("algebra05")
     pr.prepare(save=True)
