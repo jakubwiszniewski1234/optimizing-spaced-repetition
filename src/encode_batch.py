@@ -1,76 +1,45 @@
 from prepare_data import Prepare
 import datasets
 
-
 import os
+import shutil
+import glob
 import argparse
 import numpy as np
 import pandas as pd
 from scipy import sparse
 from collections import defaultdict
 from sklearn.preprocessing import OneHotEncoder
-import glob
+from time_windows import TimeWindowQueue
 
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
-
-class TimeWindowQueue:
-    """A queue for counting efficiently the number of events within time windows.
-    Complexity:
-        All operators in amortized O(W) time where W is the number of windows.
-
-    From JJ's KTM repository: https://github.com/jilljenn/ktm.
-    """
-    def __init__(self, window_lengths):
-        self.queue = []
-        self.window_lengths = window_lengths
-        self.cursors = [0] * len(self.window_lengths)
-
-    def __len__(self):
-        return len(self.queue)
-
-    def get_counters(self, t):
-        self.update_cursors(t)
-        return [len(self.queue)] + [len(self.queue) - cursor for cursor in self.cursors]
-
-    def push(self, time):
-        self.queue.append(time)
-
-    def update_cursors(self, t):
-        for pos, length in enumerate(self.window_lengths):
-            while (self.cursors[pos] < len(self.queue) and
-                   t - self.queue[self.cursors[pos]] >= length):
-                self.cursors[pos] += 1
 
 
 def phi(x):
     return np.log(1 + x)
 
 
-WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24 * 7, 3600 * 24, 3600]
-WINDOW_LENGTHS = [3600 * 24 * 30, 3600 * 24 * 7, 3600 * 24 * 1, 3600]
+CJ_WINDOW_LENGTHS = [7776000, 2592000, 1209600, 604800, 3600, 600, 300, 180, 60]
+WINDOW_LENGTHS = [30 * 24 * 3600, 7 * 24 * 3600, 24 * 3600, 3600]
 NUM_WINDOWS = len(WINDOW_LENGTHS) + 1
 
 
-import os
-from collections import defaultdict
-import numpy as np
-from scipy import sparse
-from sklearn.preprocessing import OneHotEncoder
-
 def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chunks", chunk_size=10000):
+    if os.path.exists(output_dir):
+        shutil.rmtree(output_dir)
     os.makedirs(output_dir, exist_ok=True)
-    
-    num_items, num_skills = Q_mat.shape
 
-    # 1. Transform Q-matrix to a lookup set
+    num_items, num_skills = Q_mat.shape
+    windows = CJ_WINDOW_LENGTHS if "cj" in active_features else WINDOW_LENGTHS
+    num_windows = len(windows) + 1
+
     Q_mat_dict = {i: set() for i in range(num_items)}
     for i, j in np.argwhere(Q_mat == 1):
         Q_mat_dict[i].add(j)
 
-    counters = defaultdict(lambda: TimeWindowQueue(WINDOW_LENGTHS))
+    counters = defaultdict(lambda: TimeWindowQueue(windows))
 
-    # Pre-fit global encoders once
     if 'u' in active_features:
         u_cats = np.unique(df['user_id'])
         u_encoder = OneHotEncoder(categories=[u_cats], sparse_output=True).fit(df[['user_id']])
@@ -84,12 +53,12 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
         i_encoder = None
 
     grouped = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]].groupby("user_id", sort=False)
-    
+
     chunk_index = 0
     saved_files = []
 
     def _process_and_save_chunk(group_batch, c_idx):
-        print(f"Running process and save chunk. Chunk no. {chunk_index}")
+        print(f"Running process and save chunk. Chunk no. {c_idx}")
         features_list = defaultdict(list)
 
         for user_id, df_user_df in group_batch:
@@ -107,22 +76,22 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
 
             if 'a' in active_features:
                 if 'tw' in active_features:
-                    attempts = np.zeros((num_items_user, (num_skills + 2) * NUM_WINDOWS))
+                    attempts = np.zeros((num_items_user, (num_skills + 2) * num_windows))
                     for i, (item_id, ts) in enumerate(df_user[:, 1:3]):
                         if 'sc' in active_features:
                             for skill_id in Q_mat_dict[item_id]:
                                 counts = phi(np.array(counters[user_id, skill_id, "skill"].get_counters(ts)))
-                                attempts[i, skill_id * NUM_WINDOWS:(skill_id + 1) * NUM_WINDOWS] = counts
+                                attempts[i, skill_id * num_windows:(skill_id + 1) * num_windows] = counts
                                 counters[user_id, skill_id, "skill"].push(ts)
 
                         if 'ic' in active_features:
                             counts = phi(np.array(counters[user_id, item_id, "item"].get_counters(ts)))
-                            attempts[i, -2 * NUM_WINDOWS:-1 * NUM_WINDOWS] = counts
+                            attempts[i, -2 * num_windows:-1 * num_windows] = counts
                             counters[user_id, item_id, "item"].push(ts)
 
                         if 'tc' in active_features:
                             counts = phi(np.array(counters[user_id].get_counters(ts)))
-                            attempts[i, -1 * NUM_WINDOWS:] = counts
+                            attempts[i, -1 * num_windows:] = counts
                             counters[user_id].push(ts)
                 else:
                     attempts = np.zeros((num_items_user, num_skills + 2))
@@ -144,24 +113,24 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
 
             if "w" in active_features:
                 if 'tw' in active_features:
-                    wins = np.zeros((num_items_user, (num_skills + 2) * NUM_WINDOWS))
+                    wins = np.zeros((num_items_user, (num_skills + 2) * num_windows))
                     for i, (item_id, ts, correct) in enumerate(df_user[:, 1:4]):
                         if 'sc' in active_features:
                             for skill_id in Q_mat_dict[item_id]:
                                 counts = phi(np.array(counters[user_id, skill_id, "skill", "correct"].get_counters(ts)))
-                                wins[i, skill_id * NUM_WINDOWS:(skill_id + 1) * NUM_WINDOWS] = counts
+                                wins[i, skill_id * num_windows:(skill_id + 1) * num_windows] = counts
                                 if correct:
                                     counters[user_id, skill_id, "skill", "correct"].push(ts)
 
                         if 'ic' in active_features:
                             counts = phi(np.array(counters[user_id, item_id, "item", "correct"].get_counters(ts)))
-                            wins[i, -2 * NUM_WINDOWS:-1 * NUM_WINDOWS] = counts
+                            wins[i, -2 * num_windows:-1 * num_windows] = counts
                             if correct:
                                 counters[user_id, item_id, "item", "correct"].push(ts)
 
                         if 'tc' in active_features:
                             counts = phi(np.array(counters[user_id, "correct"].get_counters(ts)))
-                            wins[i, -1 * NUM_WINDOWS:] = counts
+                            wins[i, -1 * num_windows:] = counts
                             if correct:
                                 counters[user_id, "correct"].push(ts)
                 else:
@@ -200,7 +169,6 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
         ]
         chunk_csr = sparse.hstack(horiz_blocks).tocsr()
 
-        # Save to disk and drop references for GC
         filepath = os.path.join(output_dir, f"chunk_{c_idx:04d}.npz")
         sparse.save_npz(filepath, chunk_csr)
         return filepath
@@ -218,59 +186,63 @@ def df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir="sparse_chu
 
     return saved_files
 
+
+def combine_sparse_chunks(chunk_folder, final_output_path):
+    saved_files = sorted(glob.glob(os.path.join(chunk_folder, "*.npz")))
+
+    if not saved_files:
+        raise FileNotFoundError(f"No .npz files found in {chunk_folder}")
+
+    print(f"Found {len(saved_files)} chunks. Combining...")
+
+    chunks = [sparse.load_npz(f) for f in saved_files]
+    X_full = sparse.vstack(chunks, format='csr')
+
+    sparse.save_npz(final_output_path, X_full)
+    print(f"Successfully saved combined matrix with shape {X_full.shape} to {final_output_path}")
+
+    shutil.rmtree(chunk_folder)
+
+
+ALGO_FEATURES = {
+    "irt": ["i"],
+    "pfa": ["s", "sc", "w", "a"],
+    "das3h": ["i", "s", "sc", "w", "a", "tw"],
+    "das3h-cj": ["i", "s", "sc", "w", "a", "tw", "cj"],
+    "best-lr": ["i", "s", "ic", "sc", "tc", "w", "a"],
+}
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Encode sparse feature matrix for logistic regression.')
-    parser.add_argument('--dataset', type=str)
-    parser.add_argument('-u', action='store_true',
-                        help='If True, include user one hot encoding.')
-    parser.add_argument('-i', action='store_true',
-                        help='If True, include item one hot encoding.')
-    parser.add_argument('-s', action='store_true',
-                        help='If True, include skills many hot encoding .')
-    parser.add_argument('-ic', action='store_true',
-                        help='If True, include item historical counts.')
-    parser.add_argument('-sc', action='store_true',
-                        help='If True, include skills historical counts.')
-    parser.add_argument('-tc', action='store_true',
-                        help='If True, include total historical counts.')
-    parser.add_argument('-w', action='store_true',
-                        help='If True, historical counts include wins.')
-    parser.add_argument('-a', action='store_true',
-                        help='If True, historical counts include attempts.')
-    parser.add_argument('-tw', action='store_true',
-                        help='If True, historical counts are encoded as time windows.')
+    parser = argparse.ArgumentParser(description='Encode sparse feature matrix in batches for logistic regression.')
+    parser.add_argument('--dataset', type=str, required=True)
+    parser.add_argument('--chunk_size', type=int, default=10000)
+
+    algo_group = parser.add_mutually_exclusive_group(required=True)
+    algo_group.add_argument('--irt', dest='algo', action='store_const', const='irt')
+    algo_group.add_argument('--pfa', dest='algo', action='store_const', const='pfa')
+    algo_group.add_argument('--das3h', dest='algo', action='store_const', const='das3h')
+    algo_group.add_argument('--das3h-cj', dest='algo', action='store_const', const='das3h-cj')
+    algo_group.add_argument('--best-lr', dest='algo', action='store_const', const='best-lr')
+
     args = parser.parse_args()
 
-
     data_path = datasets.DATA_FOLDER + args.dataset + "/"
-
-    print("Loading dataset")
-    df = pd.read_csv(os.path.join(data_path, 'preprocessed_data.csv'), sep="\t")
-    df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
-    print("Loading Q_mat")
     Q_mat = sparse.load_npz(os.path.join(data_path, 'q_mat.npz')).toarray()
 
-    print("Extracting features")
-    all_features = ['u', 'i', 's', 'ic', 'sc', 'tc', 'w', 'a', 'tw']
-    active_features = [features for features in all_features if vars(args)[features]]
+    active_features = ALGO_FEATURES[args.algo]
     features_suffix = ''.join(active_features)
 
-    print("Running to sparse chunked")
-    saved_files = df_to_sparse_disk_chunked(df, Q_mat, active_features)
+    folds_path = os.path.join(data_path, "folds")
+    num_folds = len([d for d in os.listdir(folds_path) if os.path.isdir(os.path.join(folds_path, d))])
 
-    def combine_sparse_chunks(chunk_folder="./sparse_chunks", final_output_path=data_path+f"X-{features_suffix}"):
-        saved_files = sorted(glob.glob(os.path.join(chunk_folder, "*.npz")))
-        
-        if not saved_files:
-            raise FileNotFoundError(f"No .npz files found in {chunk_folder}")
-            
-        print(f"Found {len(saved_files)} chunks. Combining...")
+    for fold in range(num_folds):
+        fold_path = os.path.join(folds_path, f"fold{fold}")
+        df_train = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_train.csv'), sep="\t")
+        df_test = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_test.csv'), sep="\t")
+        df = pd.concat([df_train, df_test], ignore_index=True)
+        df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
 
-        chunks = [sparse.load_npz(f) for f in saved_files]
-        X_full = sparse.vstack(chunks, format='csr')
-
-        sparse.save_npz(final_output_path, X_full)
-        print(f"Successfully saved combined matrix with shape {X_full.shape} to {final_output_path}")
-    
-    
-    combine_sparse_chunks()
+        chunk_dir = os.path.join(fold_path, "sparse_chunks")
+        df_to_sparse_disk_chunked(df, Q_mat, active_features, output_dir=chunk_dir, chunk_size=args.chunk_size)
+        combine_sparse_chunks(chunk_dir, os.path.join(fold_path, f"X-{features_suffix}"))

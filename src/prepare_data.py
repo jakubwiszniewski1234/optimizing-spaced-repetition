@@ -5,7 +5,7 @@ import numpy as np
 from scipy import sparse
 from string import digits
 from pathlib import Path
-
+import argparse
 import datasets
 
 import functools
@@ -198,6 +198,7 @@ class Prepare:
     def prepare_assistments(self):
         self._handle_timestamps()._remove_continous_answers()
         self._remove_too_short()._handle_nan_skills()._handle_unique()
+        self._sort_data()
 
     # --- NEURIPS ---
     def prepare_neurips(self):
@@ -247,14 +248,46 @@ class Prepare:
         split = int(train_split * len(users))
         return self.df[self.df["user_id"].isin(users[:split])], self.df[self.df["user_id"].isin(users[split:])]
 
-    def save(self):
+    def save(self, n_splits: int = 5, seed: int = 42):
         bkt_dataset = self.df[["user_id", "item_id", "correct"]]
         bkt_skills = self.unique_skill_ids
-        bkt_split = np.random.randint(low=0, high=5, size=self.df["user_id"].nunique()).reshape(1, -1)
+
         sparse.save_npz(os.path.join(self.data_path, "q_mat.npz"), sparse.csr_matrix(self.Q_mat))
-        self.df_train.to_csv(os.path.join(self.data_path, "preprocessed_data_train.csv"), sep="\t", index=False)
-        self.df_test.to_csv(os.path.join(self.data_path, "preprocessed_data_test.csv"), sep="\t", index=False)
         self.df.to_csv(os.path.join(self.data_path, "preprocessed_data.csv"), sep="\t", index=False)
+
+        rng = np.random.default_rng(seed)
+        users = self.df["user_id"].unique().copy()
+        rng.shuffle(users)
+        user_folds = np.array_split(users, n_splits)
+
+        folds_dir = os.path.join(self.data_path, "folds")
+        user_to_fold = {}
+
+        for fold_idx, test_users in enumerate(user_folds):
+            fold_dir = os.path.join(folds_dir, f"fold{fold_idx}")
+            os.makedirs(fold_dir, exist_ok=True)
+
+            test_mask = self.df["user_id"].isin(test_users)
+            df_train_fold = self.df[~test_mask]
+            df_test_fold = self.df[test_mask]
+
+            df_train_fold.to_csv(
+                os.path.join(fold_dir, "preprocessed_data_train.csv"),
+                sep="\t",
+                index=False
+            )
+            df_test_fold.to_csv(
+                os.path.join(fold_dir, "preprocessed_data_test.csv"),
+                sep="\t",
+                index=False
+            )
+
+            for u in test_users:
+                user_to_fold[u] = fold_idx
+
+        sorted_users = np.sort(users)
+        bkt_split = np.array([user_to_fold[u] for u in sorted_users]).reshape(1, -1)
+
         np.savetxt(os.path.join(self.data_path, "bkt_dataset.txt"), bkt_dataset, fmt='%i')
         np.savetxt(os.path.join(self.data_path, "bkt_expert_labels.txt"), bkt_skills, fmt='%i')
         np.savetxt(os.path.join(self.data_path, "bkt_splits.txt"), bkt_split, fmt='%i')
@@ -270,7 +303,8 @@ class Prepare:
 
 
 if __name__ == "__main__":
-    # pr = Prepare("neurips2020")
-    # pr = Prepare("assistments12")
-    pr = Prepare("algebra05")
+    parser = argparse.ArgumentParser(description="Analyze interaction time windows for a given dataset.")
+    parser.add_argument("--dataset", type=str, required=True, help="Dataset name (e.g., algebra05, neurips2020).")
+    args = parser.parse_args()
+    pr = Prepare(args.dataset)
     pr.prepare(save=True)

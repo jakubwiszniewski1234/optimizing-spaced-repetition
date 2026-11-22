@@ -1,8 +1,11 @@
+import os
 import argparse
 import numpy as np
 import pandas as pd
 from scipy.sparse import load_npz, csr_matrix
 from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score_loss
+
+import datasets
 
 USE_GPU = False
 
@@ -12,6 +15,8 @@ try:
     import cupyx.scipy.sparse as cps
     print("GPU drivers detected")
     USE_GPU = True
+except ImportError:
+    pass
 finally:
     from sklearn.linear_model import LogisticRegression as CPULogisticRegression
 
@@ -27,113 +32,124 @@ def compute_metrics(y_pred, y):
 
     return acc, auc, nll, mse
 
+ALGO_FEATURES = {
+    "irt": ["i"],
+    "pfa": ["s", "sc", "w", "a"],
+    "das3h": ["i", "s", "sc", "w", "a", "tw"],
+    "das3h-cj": ["i", "s", "sc", "w", "a", "tw", "cj"],
+    "best-lr": ["i", "s", "ic", "sc", "tc", "w", "a"],
+}
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Train logistic regression on sparse feature matrix.')
-    parser.add_argument('--X_file', type=str)
-    parser.add_argument('--dataset', type=str)
+    parser = argparse.ArgumentParser(description='Train logistic regression on sparse feature matrix across 5 folds.')
+    parser.add_argument('--dataset', type=str, required=True)
     parser.add_argument('--iter', type=int, default=1000)
     parser.add_argument('--cpu', action="store_true")
+
+    algo_group = parser.add_mutually_exclusive_group(required=True)
+    algo_group.add_argument('--irt', dest='algo', action='store_const', const='irt',
+                            help='Train IRT model (X-i).')
+    algo_group.add_argument('--pfa', dest='algo', action='store_const', const='pfa',
+                            help='Train PFA model (X-sscwa).')
+    algo_group.add_argument('--das3h', dest='algo', action='store_const', const='das3h',
+                            help='Train DAS3H model (X-isscwatw).')
+    algo_group.add_argument('--das3h-cj', dest='algo', action='store_const', const='das3h-cj',
+                            help='Train DAS3H-CJ model (X-isscwatwcj).')
+    algo_group.add_argument('--best-lr', dest='algo', action='store_const', const='best-lr',
+                            help='Train Best-LR model (X-isicsctcwa).')
+
     args = parser.parse_args()
 
-    if args.cpu: USE_GPU = False
+    if args.cpu:
+        USE_GPU = False
 
-    features_suffix = (args.X_file.split("-")[-1]).split(".")[0]
+    features_suffix = ''.join(ALGO_FEATURES[args.algo])
+    data_path = datasets.DATA_FOLDER + args.dataset + "/"
+    folds_path = os.path.join(data_path, "folds")
 
-    X = csr_matrix(load_npz(args.X_file))
-    df_full = pd.read_csv(f'../data/{args.dataset}/preprocessed_data.csv', sep="\t")
-    user_ids = df_full["user_id"].values
+    num_folds = len([d for d in os.listdir(folds_path) if os.path.isdir(os.path.join(folds_path, d))])
 
-    train_df = pd.read_csv(f'../data/{args.dataset}/preprocessed_data_train.csv', sep="\t")
-    test_df = pd.read_csv(f'../data/{args.dataset}/preprocessed_data_test.csv', sep="\t")
+    fold_metrics = {
+        "auc": [],
+        "acc": [],
+        "mse": [],
+        "nll": []
+    }
 
-    users_train = set(train_df["user_id"].unique())
-    users_test = set(test_df["user_id"].unique())
+    for fold in range(num_folds):
+        fold_path = os.path.join(folds_path, f"fold{fold}")
+        x_path = os.path.join(fold_path, f"X-{features_suffix}.npz")
 
-    train_mask = np.isin(user_ids, list(users_train))
-    test_mask = np.isin(user_ids, list(users_test))
+        X = csr_matrix(load_npz(x_path))
+        train_df = pd.read_csv(os.path.join(fold_path, "preprocessed_data_train.csv"), sep="\t")
+        test_df = pd.read_csv(os.path.join(fold_path, "preprocessed_data_test.csv"), sep="\t")
 
-    X_train, y_train = X[train_mask, 5:], X[train_mask, 3].toarray().flatten()
-    X_test, y_test = X[test_mask, 5:], X[test_mask, 3].toarray().flatten()
+        user_ids = X[:, 0].toarray().flatten()
+        users_train = set(train_df["user_id"].unique())
+        users_test = set(test_df["user_id"].unique())
 
-    if USE_GPU:
-        X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
-        X_test_gpu = cps.csr_matrix(X_test, dtype=cp.float32)
-        y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
-        model = GPULogisticRegression(
-            max_iter=args.iter,
-            C=1.0
-        )
+        train_mask = np.isin(user_ids, list(users_train))
+        test_mask = np.isin(user_ids, list(users_test))
 
-        print("Trenowanie modelu GPU...")
-        
-        gpu_iterations = 1
-        acc_train, auc_train, nll_train, mse_train = 0, 0, 0, 0
-        acc_test, auc_test, nll_test, mse_test = 0, 0, 0, 0
+        X_train, y_train = X[train_mask, 5:], X[train_mask, 3].toarray().flatten()
+        X_test, y_test = X[test_mask, 5:], X[test_mask, 3].toarray().flatten()
 
+        if USE_GPU:
+            X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
+            X_test_gpu = cps.csr_matrix(X_test, dtype=cp.float32)
+            y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
 
-        for iteration in range(gpu_iterations):
-            print(f"Iteracja: {iteration}")
+            model = GPULogisticRegression(max_iter=args.iter, C=1.0)
             model.fit(X_train_gpu, y_train_gpu)
 
-            y_pred_train = cp.asnumpy(
-                model.predict_proba(X_train_gpu)[:, 1]
-            )
+            y_pred_train = cp.asnumpy(model.predict_proba(X_train_gpu)[:, 1])
+            y_pred_test = cp.asnumpy(model.predict_proba(X_test_gpu)[:, 1])
+        else:
+            model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
+            model.fit(X_train, y_train)
 
-            y_pred_test = cp.asnumpy(
-                model.predict_proba(X_test_gpu)[:, 1]
-            )
-        
-            test_df[f"LR_{features_suffix}"] = y_pred_test
-            test_df.to_csv(f'../data/{args.dataset}/preprocessed_data_test.csv', sep="\t", index=False)
-
-            train_metrics = compute_metrics(y_pred_train, y_train)
-            acc_train += train_metrics[0]
-            auc_train += train_metrics[1]
-            nll_train += train_metrics[2]
-            mse_train += train_metrics[3]
-
-            test_metrics = compute_metrics(y_pred_test, y_test)
-            acc_test += test_metrics[0]
-            auc_test += test_metrics[1]
-            nll_test += test_metrics[2]
-            mse_test += test_metrics[3]
-
-        acc_train /= gpu_iterations
-        auc_train /= gpu_iterations
-        nll_train /= gpu_iterations
-        mse_train /= gpu_iterations
-        acc_test /= gpu_iterations
-        auc_test /= gpu_iterations
-        nll_test /= gpu_iterations
-        mse_test /= gpu_iterations
-
-        print(f"{args.dataset}, features = {features_suffix}\n"
-            f"auc_train = {auc_train:.5f}, auc_test = {auc_test:.5f}\n",
-            f"acc_train = {acc_train:.5f}, acc_test = {acc_test:.5f}\n"
-            f"mse_train = {mse_train:.5f}, mse_test = {mse_test:.5f}\n",
-            f"nll_train = {nll_train:.5f}, nll_test = {nll_test:.5f}")
-        
-
-        
-
-    else:
-        model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
-
-        print("Trenowanie modelu CPU...")
-
-        model.fit(X_train, y_train)
-
-        y_pred_train = model.predict_proba(X_train)[:, 1]
-        y_pred_test = model.predict_proba(X_test)[:, 1]
+            y_pred_train = model.predict_proba(X_train)[:, 1]
+            y_pred_test = model.predict_proba(X_test)[:, 1]
 
         test_df[f"LR_{features_suffix}"] = y_pred_test
+        test_df.to_csv(os.path.join(fold_path, "preprocessed_data_test.csv"), sep="\t", index=False)
 
         acc_train, auc_train, nll_train, mse_train = compute_metrics(y_pred_train, y_train)
         acc_test, auc_test, nll_test, mse_test = compute_metrics(y_pred_test, y_test)
 
-        print(f"{args.dataset}, features = {features_suffix}\n"
-                f"auc_train = {auc_train:.5f}, auc_test = {auc_test:.5f}\n",
-                f"acc_train = {acc_train:.5f}, acc_test = {acc_test:.5f}\n"
-                f"mse_train = {mse_train:.5f}, mse_test = {mse_test:.5f}\n",
-                f"nll_train = {nll_train:.5f}, nll_test = {nll_test:.5f}")
+        fold_metrics["auc"].append(auc_test)
+        fold_metrics["acc"].append(acc_test)
+        fold_metrics["mse"].append(mse_test)
+        fold_metrics["nll"].append(nll_test)
+
+        print(f"[Fold {fold}] {args.dataset}, features = {features_suffix} | "
+              f"auc_test = {auc_test:.5f}, acc_test = {acc_test:.5f}, "
+              f"mse_test = {mse_test:.5f}, nll_test = {nll_test:.5f}")
+
+    summary_row = {"features": features_suffix}
+    print(f"\n=== 5-Fold Summary: {args.dataset} (features = {features_suffix}) ===")
+    for metric in ["auc", "acc", "mse", "nll"]:
+        vals = np.array(fold_metrics[metric], dtype=float)
+        avg_val = np.mean(vals)
+        min_val = np.min(vals)
+        max_val = np.max(vals)
+        sd_val = np.std(vals, ddof=1) if len(vals) > 1 else 0.0
+
+        summary_row[f"{metric}_avg"] = avg_val
+        summary_row[f"{metric}_min"] = min_val
+        summary_row[f"{metric}_max"] = max_val
+        summary_row[f"{metric}_sd"] = sd_val
+
+        print(f"{metric.upper():<4} -> avg: {avg_val:.5f} | min: {min_val:.5f} | max: {max_val:.5f} | sd: {sd_val:.5f}")
+
+    results_path = os.path.join(data_path, "results.csv")
+    new_row_df = pd.DataFrame([summary_row])
+
+    if os.path.exists(results_path):
+        results_df = pd.read_csv(results_path)
+        results_df = results_df[results_df["features"] != features_suffix]
+        results_df = pd.concat([results_df, new_row_df], ignore_index=True)
+    else:
+        results_df = new_row_df
+
+    results_df.to_csv(results_path, index=False)

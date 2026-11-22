@@ -1,7 +1,6 @@
 from prepare_data import Prepare
 import datasets
 
-
 import os
 import argparse
 import numpy as np
@@ -9,57 +8,31 @@ import pandas as pd
 from scipy import sparse
 from collections import defaultdict
 from sklearn.preprocessing import OneHotEncoder
+from time_windows import TimeWindowQueue
 
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-class TimeWindowQueue:
-    """A queue for counting efficiently the number of events within time windows.
-    Complexity:
-        All operators in amortized O(W) time where W is the number of windows.
-
-    From JJ's KTM repository: https://github.com/jilljenn/ktm.
-    """
-    def __init__(self, window_lengths):
-        self.queue = []
-        self.window_lengths = window_lengths
-        self.cursors = [0] * len(self.window_lengths)
-
-    def __len__(self):
-        return len(self.queue)
-
-    def get_counters(self, t):
-        self.update_cursors(t)
-        return [len(self.queue)] + [len(self.queue) - cursor for cursor in self.cursors]
-
-    def push(self, time):
-        self.queue.append(time)
-
-    def update_cursors(self, t):
-        for pos, length in enumerate(self.window_lengths):
-            while (self.cursors[pos] < len(self.queue) and
-                   t - self.queue[self.cursors[pos]] >= length):
-                self.cursors[pos] += 1
-
-
 def phi(x):
     return np.log(1 + x)
 
-
-WINDOW_LENGTHS = [30 * 24 * 3600, 7 * 24 * 3600, 24 * 3600, 3600, 2400, 1800, 1500, 1200, 900, 600, 300, 60]
+CJ_WINDOW_LENGTHS = [7776000, 2592000, 1209600, 604800, 3600, 600, 300, 180, 60]
+WINDOW_LENGTHS = [30 * 24 * 3600, 7 * 24 * 3600, 24 * 3600, 3600]
 NUM_WINDOWS = len(WINDOW_LENGTHS) + 1
+
 
 def df_to_sparse(df, Q_mat, active_features):
     num_items, num_skills = Q_mat.shape
+    windows = CJ_WINDOW_LENGTHS if "cj" in active_features else WINDOW_LENGTHS
 
     features_list = defaultdict(list)
-    counters = defaultdict(lambda: TimeWindowQueue(WINDOW_LENGTHS))
+    counters = defaultdict(lambda: TimeWindowQueue(windows))
+    NUM_WINDOWS = len(windows) + 1
 
     Q_mat_dict = {i: set() for i in range(num_items)}
     for i, j in np.argwhere(Q_mat == 1):
         Q_mat_dict[i].add(j)
 
-    # Efektywne grupowanie po user_id zamiast filtrowania df[df["user_id"] == user_id]
     grouped = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]].groupby("user_id", sort=False)
 
     for user_id, df_user_df in grouped:
@@ -68,17 +41,14 @@ def df_to_sparse(df, Q_mat, active_features):
 
         skills = Q_mat[df_user[:, 1].astype(int)].copy()
 
-        # Dodajemy do listy zamiast robić np.vstack
         features_list['df'].append(df_user)
 
         item_ids = df_user[:, 1].reshape(-1, 1)
         labels = df_user[:, 3].reshape(-1, 1)
 
-        # Current skills one hot encoding
         if 's' in active_features:
             features_list['s'].append(sparse.csr_matrix(skills))
 
-        # Attempts
         if 'a' in active_features:
             if 'tw' in active_features:
                 attempts = np.zeros((num_items_user, (num_skills + 2) * NUM_WINDOWS))
@@ -115,7 +85,6 @@ def df_to_sparse(df, Q_mat, active_features):
 
             features_list['a'].append(sparse.csr_matrix(attempts))
 
-        # Wins
         if "w" in active_features:
             if 'tw' in active_features:
                 wins = np.zeros((num_items_user, (num_skills + 2) * NUM_WINDOWS))
@@ -156,7 +125,6 @@ def df_to_sparse(df, Q_mat, active_features):
 
             features_list['w'].append(sparse.csr_matrix(wins))
 
-    # Po zakończeniu pętli łączymy wszystkie listy w końcowe macierze
     features = {}
     features['df'] = np.vstack(features_list['df'])
 
@@ -164,7 +132,6 @@ def df_to_sparse(df, Q_mat, active_features):
         if key in active_features:
             features[key] = sparse.vstack(features_list[key])
 
-    # User and item one hot encodings
     onehot = OneHotEncoder()
     if 'u' in active_features:
         features['u'] = onehot.fit_transform(features["df"][:, 0].reshape(-1, 1))
@@ -176,39 +143,47 @@ def df_to_sparse(df, Q_mat, active_features):
     return X
 
 
+ALGO_FEATURES = {
+    "irt": ["i"],
+    "pfa": ["s", "sc", "w", "a"],
+    "das3h": ["i", "s", "sc", "w", "a", "tw"],
+    "das3h-cj": ["i", "s", "sc", "w", "a", "tw", "cj"],
+    "best-lr": ["i", "s", "ic", "sc", "tc", "w", "a"],
+}
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Encode sparse feature matrix for logistic regression.')
-    parser.add_argument('--dataset', type=str)
-    parser.add_argument('-u', action='store_true',
-                        help='If True, include user one hot encoding.')
-    parser.add_argument('-i', action='store_true',
-                        help='If True, include item one hot encoding.')
-    parser.add_argument('-s', action='store_true',
-                        help='If True, include skills many hot encoding .')
-    parser.add_argument('-ic', action='store_true',
-                        help='If True, include item historical counts.')
-    parser.add_argument('-sc', action='store_true',
-                        help='If True, include skills historical counts.')
-    parser.add_argument('-tc', action='store_true',
-                        help='If True, include total historical counts.')
-    parser.add_argument('-w', action='store_true',
-                        help='If True, historical counts include wins.')
-    parser.add_argument('-a', action='store_true',
-                        help='If True, historical counts include attempts.')
-    parser.add_argument('-tw', action='store_true',
-                        help='If True, historical counts are encoded as time windows.')
+    parser.add_argument('--dataset', type=str, required=True)
+
+    algo_group = parser.add_mutually_exclusive_group(required=True)
+    algo_group.add_argument('--irt', dest='algo', action='store_const', const='irt',
+                            help='Encode features for IRT (-i).')
+    algo_group.add_argument('--pfa', dest='algo', action='store_const', const='pfa',
+                            help='Encode features for PFA (-s -sc -w -a).')
+    algo_group.add_argument('--das3h', dest='algo', action='store_const', const='das3h',
+                            help='Encode features for DAS3H (-i -s -sc -w -a -tw).')
+    algo_group.add_argument('--das3h-cj', dest='algo', action='store_const', const='das3h-cj',
+                            help='Encode features for DAS3H-CJ (-i -s -sc -w -a -tw -cj).')
+    algo_group.add_argument('--best-lr', dest='algo', action='store_const', const='best-lr',
+                            help='Encode features for Best-LR (-i -s -ic -sc -tc -w -a).')
+
     args = parser.parse_args()
 
-
     data_path = datasets.DATA_FOLDER + args.dataset + "/"
-
-    df = pd.read_csv(os.path.join(data_path, 'preprocessed_data.csv'), sep="\t")
-    df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
     Q_mat = sparse.load_npz(os.path.join(data_path, 'q_mat.npz')).toarray()
 
-    all_features = ['u', 'i', 's', 'ic', 'sc', 'tc', 'w', 'a', 'tw']
-    active_features = [features for features in all_features if vars(args)[features]]
+    active_features = ALGO_FEATURES[args.algo]
     features_suffix = ''.join(active_features)
 
-    X = df_to_sparse(df, Q_mat, active_features)
-    sparse.save_npz(os.path.join(data_path, f"X-{features_suffix}"), X)
+    folds_path = os.path.join(data_path, "folds")
+    num_folds = len([d for d in os.listdir(folds_path) if os.path.isdir(os.path.join(folds_path, d))])
+
+    for fold in range(num_folds):
+        fold_path = os.path.join(folds_path, f"fold{fold}")
+        df_train = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_train.csv'), sep="\t")
+        df_test = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_test.csv'), sep="\t")
+        df = pd.concat([df_train, df_test], ignore_index=True)
+        df = df[["user_id", "item_id", "timestamp", "correct", "skill_id"]]
+
+        X = df_to_sparse(df, Q_mat, active_features)
+        sparse.save_npz(os.path.join(fold_path, f"X-{features_suffix}"), X)
