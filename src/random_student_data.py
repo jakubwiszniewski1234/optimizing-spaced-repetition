@@ -1,0 +1,35 @@
+import pandas as pd
+import numpy as np
+
+# Wczytanie danych
+df = pd.read_csv("data/algebra05/preprocessed_data.csv", sep="\t")
+
+# Losowanie jednego studenta (możesz ustawić np. seed, żeby powtarzać wynik)
+random_user = np.random.choice(df["user_id"].unique())
+u_df = df[df["user_id"] == random_user].copy().sort_values("timestamp")
+
+# Przeliczenie timestampu (w sekundach) na numer dnia (od 0 = pierwszy dzień nauki tego ucznia)
+u_df["day"] = (u_df["timestamp"] - u_df["timestamp"].min()) // 86400
+
+# Grupowanie po dniach
+daily = u_df.groupby("day").agg(
+    interakcje=("correct", "count"),
+    poprawne_pct=("correct", lambda x: round(x.mean() * 100, 1)),
+    czas_sesji_min=("timestamp", lambda x: round((x.max() - x.min()) / 60, 1))
+).reset_index()
+
+# Przerwa w dniach od poprzedniego aktywnego dnia
+daily["przerwa_dni"] = daily["day"].diff().fillna(0).astype(int)
+
+# Najdłuższy ciąg kolejnych dni pod rząd (streak)
+streaks = (daily["przerwa_dni"] != 1).cumsum()
+max_streak = daily.groupby(streaks).size().max()
+
+print(f"=== WYLOSOWANY UCZEŃ: user_id = {random_user} ===")
+print(f"Łącznie interakcji: {len(u_df)}")
+print(f"Liczba aktywnych dni: {len(daily)}")
+print(f"Rozpiętość nauki: {daily['day'].max() + 1} dni (od dnia 0 do {daily['day'].max()})")
+print(f"Najdłuższy ciąg dni pod rząd: {max_streak}")
+print(f"Średnio interakcji na dzień aktywności: {daily['interakcje'].mean():.1f}\n")
+
+print(daily.to_string(index=False))
