@@ -46,7 +46,7 @@ def phi(x):
     return np.log(1 + x)
 
 
-WINDOW_LENGTHS = [3600 * 24 * 90, 3600 * 24 * 30, 3600 * 24 * 14, 3600 * 24 * 7, 3600 * 24 * 3, 3600 * 24, 3600]
+WINDOW_LENGTHS = [30 * 24 * 3600, 7 * 24 * 3600, 24 * 3600, 3600, 2400, 1800, 1500, 1200, 900, 600, 300, 60]
 NUM_WINDOWS = len(WINDOW_LENGTHS) + 1
 
 def df_to_sparse(df, Q_mat, active_features):

@@ -31,7 +31,6 @@ class Prepare:
     def __init__(self, data_name:str, min_interactions:int = 10, remove_nan_skills:bool = True):
         self.data_name = data_name.split(".")[0]
         
-        # Obsługa różnych zbiorów danych
         if self.data_name.startswith("neurips"):
             self.df, self.data_path = self._load_neurips_data()
         elif self.data_name.startswith("algebra"):
@@ -47,18 +46,15 @@ class Prepare:
         BASE_DIR = Path(__file__).resolve().parent.parent
         data_folder = BASE_DIR / "data" 
         
-        # Folder docelowy na wygenerowane macierze i pliki CSV
         out_folder = data_folder / self.data_name
         if not os.path.exists(out_folder):
             os.makedirs(out_folder)
-            
-        # Szuka głównego pliku zaczynającego się od "algebra_" bezpośrednio w data/
+
         txt_files = [f for f in data_folder.glob("algebra_*.txt")]
         if not txt_files:
             raise FileNotFoundError(f"Nie znaleziono pliku algebra_*.txt w głównym folderze {data_folder}.")
         file_path = txt_files[0]
-        
-        # Używamy low_memory=False ze względu na różnorodność typów w KDD Cup
+
         df = pd.read_csv(file_path, sep='\t', low_memory=False)
         
         col_map = {
@@ -274,7 +270,6 @@ class Prepare:
 
 
 if __name__ == "__main__":
-    # Do przeliczenia zbioru wywołaj klasę z odpowiednim stringiem
     # pr = Prepare("neurips2020")
     # pr = Prepare("assistments12")
     pr = Prepare("algebra05")
