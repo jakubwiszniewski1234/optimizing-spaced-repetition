@@ -1,4 +1,5 @@
 import os
+import gc
 import argparse
 import numpy as np
 import pandas as pd
@@ -6,15 +7,22 @@ from scipy.sparse import load_npz, csr_matrix
 from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score_loss
 
 import datasets
-import gc
 
 USE_GPU = False
 
 try:
+    import rmm
+    from rmm.allocators.cupy import rmm_cupy_allocator
     from cuml.linear_model import LogisticRegression as GPULogisticRegression
     import cupy as cp
     import cupyx.scipy.sparse as cps
-    print("GPU drivers detected")
+
+    rmm.reinitialize(
+        managed_memory=True,
+        pool_allocator=False,
+    )
+    cp.cuda.set_allocator(rmm_cupy_allocator)
+    print("GPU drivers detected (RMM managed memory enabled)")
     USE_GPU = True
 except ImportError:
     pass
@@ -32,6 +40,19 @@ def compute_metrics(y_pred, y):
     mse = brier_score_loss(y, y_pred)
 
     return acc, auc, nll, mse
+
+
+def predict_proba_gpu_batched(model, X_csr, batch_size=500_000):
+    n_samples = X_csr.shape[0]
+    preds = np.empty(n_samples, dtype=np.float32)
+    for start in range(0, n_samples, batch_size):
+        end = min(start + batch_size, n_samples)
+        X_batch_gpu = cps.csr_matrix(X_csr[start:end], dtype=cp.float32)
+        preds[start:end] = cp.asnumpy(model.predict_proba(X_batch_gpu)[:, 1])
+        del X_batch_gpu
+    cp.get_default_memory_pool().free_all_blocks()
+    return preds
+
 
 ALGO_FEATURES = {
     "irt": ["i"],
@@ -80,50 +101,90 @@ if __name__ == "__main__":
     for fold in range(num_folds):
         fold_path = os.path.join(folds_path, f"fold{fold}")
         x_path = os.path.join(fold_path, f"X-{features_suffix}.npz")
+        test_csv_path = os.path.join(fold_path, "preprocessed_data_test.csv")
 
-        X = load_npz(x_path).astype(np.float32)
+        X = load_npz(x_path)
+        if not isinstance(X, csr_matrix):
+            X = X.tocsr()
+        if X.dtype != np.float32:
+            X = X.astype(np.float32)
 
-        users_train = pd.read_csv(os.path.join(fold_path, "preprocessed_data_train.csv"), sep="\t", usecols = ["user_id"])["user_id"].unique()
-        test_df = pd.read_csv(os.path.join(fold_path, "preprocessed_data_test.csv"), sep="\t")
-        user_ids = X[:, 0].toarray().flatten()
+        users_train = pd.read_csv(
+            os.path.join(fold_path, "preprocessed_data_train.csv"),
+            sep="\t",
+            usecols=["user_id"]
+        )["user_id"].unique()
+
+        # Load only user_id now; defer reading the full test CSV until after GPU training
+        users_test = pd.read_csv(
+            test_csv_path,
+            sep="\t",
+            usecols=["user_id"]
+        )["user_id"].unique()
+
+        user_ids = X[:, 0].toarray().ravel()
+        y_all = X[:, 3].toarray().ravel()
 
         train_mask = np.isin(user_ids, users_train)
-        test_mask = np.isin(user_ids, test_df["user_id"].unique())
+        test_mask = np.isin(user_ids, users_test)
+        del users_train, users_test, user_ids
 
-        del users_train, user_ids
+        X_train = X[train_mask, 5:]
+        y_train = y_all[train_mask]
+        X_test = X[test_mask, 5:]
+        y_test = y_all[test_mask]
 
-        X_train, y_train = X[train_mask, 5:], X[train_mask, 3].toarray().flatten()
-        X_test, y_test = X[test_mask, 5:], X[test_mask, 3].toarray().flatten()
-
-        del X, train_mask, test_mask
+        del X, y_all, train_mask, test_mask
+        gc.collect()
 
         if USE_GPU:
             X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
-            X_test_gpu = cps.csr_matrix(X_test, dtype=cp.float32)
             y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
+            del X_train
+            gc.collect()
 
-            del X_train, X_test
-
-            model = GPULogisticRegression(max_iter=args.iter, C=1.0, lbfgs_memory=4)
+            model = GPULogisticRegression(
+                max_iter=args.iter,
+                C=1.0,
+                tol=1e-3,
+                fit_intercept=False,
+                lbfgs_memory=2,
+                linesearch_max_iter=15
+            )
             model.fit(X_train_gpu, y_train_gpu)
 
-            y_pred_train = cp.asnumpy(model.predict_proba(X_train_gpu)[:, 1])
-            y_pred_test = cp.asnumpy(model.predict_proba(X_test_gpu)[:, 1])
+            del X_train_gpu, y_train_gpu
+            cp.get_default_memory_pool().free_all_blocks()
+            gc.collect()
 
-            del X_train_gpu, X_test_gpu, y_train_gpu, model
+            y_pred_test = predict_proba_gpu_batched(model, X_test, batch_size=500_000)
 
+            del model
             cp.get_default_memory_pool().free_all_blocks()
         else:
-            model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
+            model = CPULogisticRegression(
+                solver="liblinear",
+                max_iter=args.iter,
+                C=1.0,
+                tol=1e-3,
+                fit_intercept=False
+            )
             model.fit(X_train, y_train)
+            del X_train
+            gc.collect()
 
-            y_pred_train = model.predict_proba(X_train)[:, 1]
             y_pred_test = model.predict_proba(X_test)[:, 1]
+            del model
 
+        del X_test
+        gc.collect()
+
+        # Now that heavy matrices are freed, load test_df to save predictions
+        test_df = pd.read_csv(test_csv_path, sep="\t")
         test_df[f"LR_{features_suffix}"] = y_pred_test
-        test_df.to_csv(os.path.join(fold_path, "preprocessed_data_test.csv"), sep="\t", index=False)
+        test_df.to_csv(test_csv_path, sep="\t", index=False)
+        del test_df
 
-        acc_train, auc_train, nll_train, mse_train = compute_metrics(y_pred_train, y_train)
         acc_test, auc_test, nll_test, mse_test = compute_metrics(y_pred_test, y_test)
 
         fold_metrics["auc"].append(auc_test)
@@ -134,7 +195,8 @@ if __name__ == "__main__":
         print(f"[Fold {fold}] {args.dataset}, features = {features_suffix} | "
               f"auc_test = {auc_test:.5f}, acc_test = {acc_test:.5f}, "
               f"mse_test = {mse_test:.5f}, nll_test = {nll_test:.5f}")
-        
+
+        del y_train, y_test, y_pred_test
         gc.collect()
 
     summary_row = {"features": features_suffix}

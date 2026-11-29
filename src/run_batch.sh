@@ -5,6 +5,7 @@ DATASET=""
 ALGO=""
 ITER=""
 CPU_FLAG=""
+FOLD=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -36,6 +37,10 @@ while [[ $# -gt 0 ]]; do
             ALGO="$1"
             shift
             ;;
+        --starting-fold)
+            FOLD="$2"
+            shift 2
+            ;;
         *)
             echo "Unknown argument: $1"
             exit 1
@@ -61,5 +66,5 @@ if [[ -n "$CPU_FLAG" ]]; then
     TRAIN_ARGS+=("$CPU_FLAG")
 fi
 
-python encode_batch.py --dataset "$DATASET" "$ALGO"
+python encode_batch.py --starting-fold "$FOLD" --dataset "$DATASET" "$ALGO" 
 python train_lr.py "${TRAIN_ARGS[@]}"

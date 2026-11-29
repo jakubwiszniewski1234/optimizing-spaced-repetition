@@ -217,6 +217,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Encode sparse feature matrix in batches for logistic regression.')
     parser.add_argument('--dataset', type=str, required=True)
     parser.add_argument('--chunk_size', type=int, default=10000)
+    parser.add_argument('--starting-fold', type=int, default=0)
 
     algo_group = parser.add_mutually_exclusive_group(required=True)
     algo_group.add_argument('--irt', dest='algo', action='store_const', const='irt')
@@ -236,7 +237,7 @@ if __name__ == "__main__":
     folds_path = os.path.join(data_path, "folds")
     num_folds = len([d for d in os.listdir(folds_path) if os.path.isdir(os.path.join(folds_path, d))])
 
-    for fold in range(num_folds):
+    for fold in range(args.starting_fold, num_folds):
         fold_path = os.path.join(folds_path, f"fold{fold}")
         df_train = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_train.csv'), sep="\t")
         df_test = pd.read_csv(os.path.join(fold_path, 'preprocessed_data_test.csv'), sep="\t")
