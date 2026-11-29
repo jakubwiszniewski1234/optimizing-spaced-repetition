@@ -6,6 +6,7 @@ from scipy.sparse import load_npz, csr_matrix
 from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score_loss
 
 import datasets
+import gc
 
 USE_GPU = False
 
@@ -80,30 +81,38 @@ if __name__ == "__main__":
         fold_path = os.path.join(folds_path, f"fold{fold}")
         x_path = os.path.join(fold_path, f"X-{features_suffix}.npz")
 
-        X = csr_matrix(load_npz(x_path))
-        train_df = pd.read_csv(os.path.join(fold_path, "preprocessed_data_train.csv"), sep="\t")
+        X = load_npz(x_path).astype(np.float32)
+
+        users_train = pd.read_csv(os.path.join(fold_path, "preprocessed_data_train.csv"), sep="\t", usecols = ["user_id"])["user_id"].unique()
         test_df = pd.read_csv(os.path.join(fold_path, "preprocessed_data_test.csv"), sep="\t")
-
         user_ids = X[:, 0].toarray().flatten()
-        users_train = set(train_df["user_id"].unique())
-        users_test = set(test_df["user_id"].unique())
 
-        train_mask = np.isin(user_ids, list(users_train))
-        test_mask = np.isin(user_ids, list(users_test))
+        train_mask = np.isin(user_ids, users_train)
+        test_mask = np.isin(user_ids, test_df["user_id"].unique())
+
+        del users_train, user_ids
 
         X_train, y_train = X[train_mask, 5:], X[train_mask, 3].toarray().flatten()
         X_test, y_test = X[test_mask, 5:], X[test_mask, 3].toarray().flatten()
+
+        del X, train_mask, test_mask
 
         if USE_GPU:
             X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
             X_test_gpu = cps.csr_matrix(X_test, dtype=cp.float32)
             y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
 
-            model = GPULogisticRegression(max_iter=args.iter, C=1.0)
+            del X_train, X_test
+
+            model = GPULogisticRegression(max_iter=args.iter, C=1.0, lbfgs_memory=4)
             model.fit(X_train_gpu, y_train_gpu)
 
             y_pred_train = cp.asnumpy(model.predict_proba(X_train_gpu)[:, 1])
             y_pred_test = cp.asnumpy(model.predict_proba(X_test_gpu)[:, 1])
+
+            del X_train_gpu, X_test_gpu, y_train_gpu, model
+
+            cp.get_default_memory_pool().free_all_blocks()
         else:
             model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
             model.fit(X_train, y_train)
@@ -125,6 +134,8 @@ if __name__ == "__main__":
         print(f"[Fold {fold}] {args.dataset}, features = {features_suffix} | "
               f"auc_test = {auc_test:.5f}, acc_test = {acc_test:.5f}, "
               f"mse_test = {mse_test:.5f}, nll_test = {nll_test:.5f}")
+        
+        gc.collect()
 
     summary_row = {"features": features_suffix}
     print(f"\n=== 5-Fold Summary: {args.dataset} (features = {features_suffix}) ===")

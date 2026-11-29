@@ -3,7 +3,6 @@ import ast
 import pandas as pd
 import numpy as np
 from scipy import sparse
-from string import digits
 from pathlib import Path
 import argparse
 import datasets
@@ -29,71 +28,59 @@ def log_method_calls(cls):
 @log_method_calls
 class Prepare:
     def __init__(self, data_name:str, min_interactions:int = 10, remove_nan_skills:bool = True):
-        self.data_name = data_name.split(".")[0]
-        
-        if self.data_name.startswith("neurips"):
-            self.df, self.data_path = self._load_neurips_data()
-        elif self.data_name.startswith("algebra"):
-            self.df, self.data_path = self._load_algebra_data()
-        else:
-            self.df = datasets.load_dataset(data_name)
-            self.data_path = datasets.DATA_FOLDER + self.data_name + "/"
-            
-        self.min_interactions = min_interactions
-        self._handle_nan_skills = (self._remove_nan_skills if remove_nan_skills else self._swap_nan_skills)
+        self.assign_attributes(data_name, min_interactions, remove_nan_skills)
 
-    def _load_algebra_data(self):
-        BASE_DIR = Path(__file__).resolve().parent.parent
-        data_folder = BASE_DIR / "data" 
-        
-        out_folder = data_folder / self.data_name
+    def assign_attributes(self, data_name:str, min_interactions:int = 10, remove_nan_skills:bool = True):
+        self.data_name = data_name.split(".")[0]
+        self.dataset_source = ''.join(l for l in self.data_name if not l.isdigit())
+        self.min_interactions = min_interactions
+        self._handle_nan_skills:function = (self._remove_nan_skills if remove_nan_skills else self._swap_nan_skills)
+        self.df, self.data_path = self.load()
+
+    def load(self):
+        return getattr(self, f"_load_{self.dataset_source}")()
+    def _load_assistments(self, source:str = datasets.DATA_FOLDER):
+        df = datasets.load_dataset(self.data_name, directory=source)
+        out_path = os.path.join(source, self.data_name)
+        return df, out_path
+
+    def _load_algebra(self, source:str = datasets.DATA_FOLDER):
+        out_folder = os.path.join(source, self.data_name)
         if not os.path.exists(out_folder):
             os.makedirs(out_folder)
 
-        txt_files = [f for f in data_folder.glob("algebra_*.txt")]
+        txt_files = [f for f in source.glob("algebra_*.txt")]
         if not txt_files:
-            raise FileNotFoundError(f"Nie znaleziono pliku algebra_*.txt w głównym folderze {data_folder}.")
-        file_path = txt_files[0]
+            raise FileNotFoundError(f"Nie znaleziono pliku algebra_*.txt w głównym folderze {source}.")
+        df = pd.read_csv(txt_files[0], sep='\t', low_memory=False)
 
-        df = pd.read_csv(file_path, sep='\t', low_memory=False)
-        
         col_map = {
             "Anon Student Id": "user_id",
             "Correct First Attempt": "correct",
             "KC(Default)": "skill_id"
         }
-        
+
         if "Step Start Time" in df.columns:
             col_map["Step Start Time"] = "timestamp"
         elif "First Transaction Time" in df.columns:
             col_map["First Transaction Time"] = "timestamp"
-            
+
         df = df.rename(columns=col_map)
-        
-        # W KDD Cup unikalne pytanie to kombinacja Problem Name i Step Name
         if "Problem Name" in df.columns and "Step Name" in df.columns:
             df["item_id"] = df["Problem Name"].astype(str) + "_" + df["Step Name"].astype(str)
-            
-        # Odfiltrowujemy braki w umiejętnościach i odpowiedziach
         df = df.dropna(subset=["skill_id", "correct"])
-        
-        # Rzutowanie na int aby odsiać ewentualne śmieciowe stringi z kolumny correct
         df["correct"] = pd.to_numeric(df["correct"], errors='coerce')
         df = df.dropna(subset=["correct"])
-        
-        # Rozbijanie umiejętności rozdzielonych znakami '~~' na listę
         df["skill_id"] = df["skill_id"].astype(str).str.split("~~")
-        
         out_path = str(out_folder) + "/"
         return df, out_path
 
-    def _load_neurips_data(self):
-        BASE_DIR = Path(__file__).resolve().parent.parent
-        TRAIN_PATH = BASE_DIR / "data" / "train_data" / "train_task_1_2.csv"
-        ANS_META_PATH = BASE_DIR / "data" / "metadata" / "answer_metadata_task_1_2.csv"
-        Q_META_PATH = BASE_DIR / "data" / "metadata" / "question_metadata_task_1_2.csv"
+    def _load_neurips_data(self, source:str = datasets.DATA_FOLDER):
+        TRAIN_PATH = os.join(source, "train_data", "train_task_1_2.csv")
+        ANS_META_PATH = os.join(source, "metadata", "answer_metadata_task_1_2.csv")
+        Q_META_PATH = os.join(source, "metadata", "question_metadata_task_1_2.csv")
         
-        out_path = str(BASE_DIR / "data" / self.data_name) + "/"
+        out_path = os.join(source, self.data_name)
         if not os.path.exists(out_path):
             os.makedirs(out_path)
 
@@ -129,26 +116,12 @@ class Prepare:
         return df, out_path
 
     def _handle_timestamps(self):
-        if self.data_name == "assistments09":
-            self.df = self.df.rename(columns={"problem_id": "item_id"})
-            self.df["timestamp"] = np.zeros(len(self.df), dtype=np.int64)
-        elif self.data_name == "assistments12":
+        if self.data_name == "assistments12":
             self.df = self.df.rename(columns={"problem_id": "item_id"})
             self.df["timestamp"] = pd.to_datetime(self.df["start_time"], format="mixed")
             self.df["timestamp"] = self.df["timestamp"] - self.df["timestamp"].min()
             self.df["timestamp"] = self.df["timestamp"].apply(lambda x: x.total_seconds()).astype(np.int64)
-        elif self.data_name == "assistments15":
-            self.df = self.df.rename(columns={"sequence_id": "item_id"})
-            self.df["skill_id"] = self.df["item_id"]
-            self.df["timestamp"] = np.zeros(len(self.df), dtype=np.int64)
-        elif self.data_name == "assistments17":
-            self.df = self.df.rename(columns={"startTime": "timestamp",
-                                    "studentId": "user_id",
-                                    "problemId": "item_id",
-                                    "skill": "skill_id"})
-            self.df["timestamp"] = self.df["timestamp"] - self.df["timestamp"].min()
         elif self.data_name.startswith("neurips") or self.data_name.startswith("algebra"):
-            # Formatowanie timestampów (bezpieczne parsowanie)
             self.df["timestamp"] = pd.to_datetime(self.df["timestamp"], format="mixed", errors='coerce')
             self.df = self.df.dropna(subset=["timestamp"])
             self.df["timestamp"] = self.df["timestamp"] - self.df["timestamp"].min()
@@ -169,12 +142,6 @@ class Prepare:
         self.df.loc[self.df["skill_id"].isnull(), "skill_id"] = value
         return self
 
-    def _remove_row_duplicates(self):
-        if self.data_name == "assistments09":
-            self.df = self.df.drop_duplicates("order_id")
-        elif self.data_name == "assistments17":
-            self.df = self.df.drop_duplicates(["user_id", "timestamp"])
-
     def _handle_unique(self):
         self.df["user_id"] = np.unique(self.df["user_id"], return_inverse=True)[1]
         self.df["item_id"] = np.unique(self.df["item_id"], return_inverse=True)[1]
@@ -186,13 +153,7 @@ class Prepare:
         return self
 
     def _sort_data(self):
-        if self.data_name in ["assistments12", "assistments17"] or self.data_name.startswith("neurips") or self.data_name.startswith("algebra"):
-            self.df.sort_values(by="timestamp", inplace=True)
-        elif self.data_name == "assistments09":
-            self.df.sort_values(by="order_id", inplace=True)
-        elif self.data_name == "assistments15":
-            self.df.sort_values(by="log_id", inplace=True)
-
+        self.df.sort_values(by="timestamp", inplace=True)
         self.df = pd.concat([u_df for _, u_df in self.df.groupby("user_id")])
 
     def prepare_assistments(self):
@@ -200,7 +161,6 @@ class Prepare:
         self._remove_too_short()._handle_nan_skills()._handle_unique()
         self._sort_data()
 
-    # --- NEURIPS ---
     def prepare_neurips(self):
         self._handle_timestamps()
         self._remove_continous_answers()
@@ -213,7 +173,6 @@ class Prepare:
         self._handle_unique()
         self._sort_data()
 
-    # --- ALGEBRA ---
     def prepare_algebra(self):
         self._handle_timestamps()
         self._remove_continous_answers()
