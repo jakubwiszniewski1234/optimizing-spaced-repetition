@@ -4,6 +4,7 @@ import argparse
 import numpy as np
 import pandas as pd
 from scipy.sparse import load_npz, csr_matrix
+from scipy.optimize import minimize
 from sklearn.metrics import roc_auc_score, accuracy_score, log_loss, brier_score_loss
 
 import datasets
@@ -11,23 +12,187 @@ import datasets
 USE_GPU = False
 
 try:
-    import rmm
-    from rmm.allocators.cupy import rmm_cupy_allocator
-    from cuml.linear_model import LogisticRegression as GPULogisticRegression
     import cupy as cp
     import cupyx.scipy.sparse as cps
-
-    rmm.reinitialize(
-        managed_memory=True,
-        pool_allocator=False,
-    )
-    cp.cuda.set_allocator(rmm_cupy_allocator)
-    print("GPU drivers detected (RMM managed memory enabled)")
-    USE_GPU = True
-except ImportError:
-    pass
+    if cp.cuda.runtime.getDeviceCount() > 0:
+        dev_props = cp.cuda.runtime.getDeviceProperties(0)
+        gpu_name = dev_props["name"].decode("utf-8") if isinstance(dev_props["name"], bytes) else dev_props["name"]
+        print(f"GPU detected: {gpu_name} (Chunked Full-Batch L-BFGS GPU solver enabled)")
+        USE_GPU = True
+except Exception as e:
+    print(f"GPU unavailable ({e}); falling back to CPU solver.")
 finally:
     from sklearn.linear_model import LogisticRegression as CPULogisticRegression
+
+
+class ChunkedFullBatchGPULogisticRegression:
+    """
+    Exact full-batch L2-regularized Logistic Regression using SciPy L-BFGS-B (float64)
+    with chunked sparse matrix-vector products on GPU (CuPy).
+    Caches as many chunks in VRAM as safely fit and streams any remainder from CPU RAM,
+    producing identical numerical results regardless of dataset size.
+    """
+
+    def __init__(self, C=1.0, max_iter=1000, chunk_size=500_000, ftol=1e-8, gtol=1e-5):
+        self.C = C
+        self.max_iter = max_iter
+        self.chunk_size = chunk_size
+        self.ftol = ftol
+        self.gtol = gtol
+        self.coef_ = None
+        self.intercept_ = None
+
+    def fit(self, X_csr, y):
+        if not isinstance(X_csr, csr_matrix):
+            X_csr = X_csr.tocsr()
+        X_csr.sort_indices()
+
+        n_samples, n_features = X_csr.shape
+        y = np.asarray(y, dtype=np.float64)
+
+        cp.get_default_memory_pool().free_all_blocks()
+        free_vram, total_vram = cp.cuda.runtime.memGetInfo()
+        # Keep 1.2 GB free for gradients, logits temporaries, and cuSPARSE workspaces
+        vram_budget = max(0, int(free_vram - 1.2 * (1024 ** 3)))
+
+        chunks = []
+        cached_bytes = 0
+        total_bytes = 0
+        gpu_chunk_count = 0
+        allow_gpu_cache = True
+
+        for start in range(0, n_samples, self.chunk_size):
+            end = min(start + self.chunk_size, n_samples)
+            X_slice = X_csr[start:end]
+            y_slice = y[start:end]
+
+            chunk_bytes = (
+                X_slice.data.nbytes
+                + X_slice.indices.nbytes
+                + X_slice.indptr.nbytes
+                + y_slice.nbytes
+            )
+            total_bytes += chunk_bytes
+
+            if allow_gpu_cache and (cached_bytes + chunk_bytes <= vram_budget):
+                try:
+                    X_c = cps.csr_matrix(X_slice, dtype=cp.float32)
+                    y_c = cp.asarray(y_slice, dtype=cp.float64)
+                    chunks.append((True, X_c, y_c))
+                    cached_bytes += chunk_bytes
+                    gpu_chunk_count += 1
+                    continue
+                except cp.cuda.memory.OutOfMemoryError:
+                    cp.get_default_memory_pool().free_all_blocks()
+                    allow_gpu_cache = False
+
+            chunks.append((False, X_slice, y_slice))
+
+        pct_vram = 100.0 * cached_bytes / max(1, total_bytes)
+        print(
+            f"  [GPU Fit] {n_samples:,} rows x {n_features:,} cols | "
+            f"VRAM cached: {cached_bytes / (1024**3):.2f}/{total_bytes / (1024**3):.2f} GB "
+            f"({pct_vram:.1f}%, {gpu_chunk_count}/{len(chunks)} chunks in VRAM)"
+        )
+
+        inv_n = 1.0 / n_samples
+        l2_coeff = 1.0 / (self.C * n_samples)
+        eval_state = {"count": 0}
+
+        def loss_and_grad(theta):
+            w = theta[:-1]
+            b = theta[-1]
+
+            w_gpu = cp.asarray(w, dtype=cp.float32)
+            b_gpu = cp.float32(b)
+
+            total_loss_gpu = cp.asarray(0.0, dtype=cp.float64)
+            grad_w_gpu = cp.zeros(n_features, dtype=cp.float64)
+            grad_b_gpu = cp.asarray(0.0, dtype=cp.float64)
+
+            for is_gpu, X_src, y_src in chunks:
+                if is_gpu:
+                    X_c, y_c = X_src, y_src
+                else:
+                    X_c = cps.csr_matrix(X_src, dtype=cp.float32)
+                    y_c = cp.asarray(y_src, dtype=cp.float64)
+
+                logits_64 = (X_c.dot(w_gpu) + b_gpu).astype(cp.float64)
+                total_loss_gpu += cp.sum(
+                    cp.maximum(logits_64, 0.0)
+                    - y_c * logits_64
+                    + cp.log1p(cp.exp(-cp.abs(logits_64)))
+                )
+                probs_64 = 1.0 / (1.0 + cp.exp(-logits_64))
+                residual_64 = probs_64 - y_c
+                grad_w_gpu += X_c.T.dot(residual_64.astype(cp.float32)).astype(cp.float64)
+                grad_b_gpu += cp.sum(residual_64)
+
+                del logits_64, probs_64, residual_64
+                if not is_gpu:
+                    del X_c, y_c
+
+            loss = float(total_loss_gpu) * inv_n + 0.5 * l2_coeff * float(np.dot(w, w))
+            grad_w = cp.asnumpy(grad_w_gpu) * inv_n + l2_coeff * w
+            grad_b = float(grad_b_gpu) * inv_n
+
+            del w_gpu, b_gpu, total_loss_gpu, grad_w_gpu, grad_b_gpu
+
+            eval_state["count"] += 1
+            if eval_state["count"] % 50 == 0:
+                print(f"    [GPU L-BFGS] eval {eval_state['count']} | loss = {loss:.6f}")
+
+            return loss, np.append(grad_w, grad_b)
+
+        # Initialize weights to 0 and intercept to empirical log-odds
+        theta0 = np.zeros(n_features + 1, dtype=np.float64)
+        p_mean = float(np.clip(np.mean(y), 1e-6, 1.0 - 1e-6))
+        theta0[-1] = np.log(p_mean / (1.0 - p_mean))
+
+        res = minimize(
+            fun=loss_and_grad,
+            x0=theta0,
+            method="L-BFGS-B",
+            jac=True,
+            options={
+                "maxiter": self.max_iter,
+                "ftol": self.ftol,
+                "gtol": self.gtol,
+                "maxcor": 10,
+            },
+        )
+
+        self.coef_ = res.x[:-1].astype(np.float32)
+        self.intercept_ = np.float32(res.x[-1])
+
+        for is_gpu, X_src, y_src in chunks:
+            if is_gpu:
+                del X_src, y_src
+        chunks.clear()
+        cp.get_default_memory_pool().free_all_blocks()
+        return self
+
+    def predict_proba(self, X_csr):
+        if not isinstance(X_csr, csr_matrix):
+            X_csr = X_csr.tocsr()
+        X_csr.sort_indices()
+
+        n_samples = X_csr.shape[0]
+        p1 = np.empty(n_samples, dtype=np.float64)
+
+        w_gpu = cp.asarray(self.coef_, dtype=cp.float32)
+        b_gpu = cp.float32(self.intercept_)
+
+        for start in range(0, n_samples, self.chunk_size):
+            end = min(start + self.chunk_size, n_samples)
+            X_c = cps.csr_matrix(X_csr[start:end], dtype=cp.float32)
+            logits_64 = (X_c.dot(w_gpu) + b_gpu).astype(cp.float64)
+            p1[start:end] = cp.asnumpy(1.0 / (1.0 + cp.exp(-logits_64)))
+            del X_c, logits_64
+
+        del w_gpu, b_gpu
+        cp.get_default_memory_pool().free_all_blocks()
+        return np.column_stack([1.0 - p1, p1])
 
 
 def compute_metrics(y_pred, y):
@@ -42,18 +207,6 @@ def compute_metrics(y_pred, y):
     return acc, auc, nll, mse
 
 
-def predict_proba_gpu_batched(model, X_csr, batch_size=500_000):
-    n_samples = X_csr.shape[0]
-    preds = np.empty(n_samples, dtype=np.float32)
-    for start in range(0, n_samples, batch_size):
-        end = min(start + batch_size, n_samples)
-        X_batch_gpu = cps.csr_matrix(X_csr[start:end], dtype=cp.float32)
-        preds[start:end] = cp.asnumpy(model.predict_proba(X_batch_gpu)[:, 1])
-        del X_batch_gpu
-    cp.get_default_memory_pool().free_all_blocks()
-    return preds
-
-
 ALGO_FEATURES = {
     "irt": ["i"],
     "pfa": ["s", "sc", "w", "a"],
@@ -66,6 +219,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Train logistic regression on sparse feature matrix across 5 folds.')
     parser.add_argument('--dataset', type=str, required=True)
     parser.add_argument('--iter', type=int, default=1000)
+    parser.add_argument('--chunk_size', type=int, default=500_000)
     parser.add_argument('--cpu', action="store_true")
 
     algo_group = parser.add_mutually_exclusive_group(required=True)
@@ -114,77 +268,55 @@ if __name__ == "__main__":
             sep="\t",
             usecols=["user_id"]
         )["user_id"].unique()
-
-        # Load only user_id now; defer reading the full test CSV until after GPU training
         users_test = pd.read_csv(
             test_csv_path,
             sep="\t",
             usecols=["user_id"]
         )["user_id"].unique()
 
-        user_ids = X[:, 0].toarray().ravel()
-        y_all = X[:, 3].toarray().ravel()
+        user_ids = X[:, 0].toarray().flatten()
+        y_all = X[:, 3].toarray().flatten()
 
         train_mask = np.isin(user_ids, users_train)
         test_mask = np.isin(user_ids, users_test)
+
         del users_train, users_test, user_ids
 
-        X_train = X[train_mask, 5:]
-        y_train = y_all[train_mask]
-        X_test = X[test_mask, 5:]
-        y_test = y_all[test_mask]
+        X_train, y_train = X[train_mask, 5:], y_all[train_mask]
+        X_test, y_test = X[test_mask, 5:], y_all[test_mask]
 
         del X, y_all, train_mask, test_mask
         gc.collect()
 
         if USE_GPU:
-            X_train_gpu = cps.csr_matrix(X_train, dtype=cp.float32)
-            y_train_gpu = cp.asarray(y_train, dtype=cp.float32)
-            del X_train
-            gc.collect()
-
-            model = GPULogisticRegression(
-                max_iter=args.iter,
+            model = ChunkedFullBatchGPULogisticRegression(
                 C=1.0,
-                tol=1e-3,
-                fit_intercept=False,
-                lbfgs_memory=2,
-                linesearch_max_iter=15
+                max_iter=args.iter,
+                chunk_size=args.chunk_size,
             )
-            model.fit(X_train_gpu, y_train_gpu)
+            model.fit(X_train, y_train)
 
-            del X_train_gpu, y_train_gpu
-            cp.get_default_memory_pool().free_all_blocks()
-            gc.collect()
-
-            y_pred_test = predict_proba_gpu_batched(model, X_test, batch_size=500_000)
+            y_pred_train = model.predict_proba(X_train)[:, 1]
+            y_pred_test = model.predict_proba(X_test)[:, 1]
 
             del model
             cp.get_default_memory_pool().free_all_blocks()
         else:
-            model = CPULogisticRegression(
-                solver="liblinear",
-                max_iter=args.iter,
-                C=1.0,
-                tol=1e-3,
-                fit_intercept=False
-            )
+            model = CPULogisticRegression(solver="liblinear", max_iter=args.iter, C=1.0, tol=1e-3)
             model.fit(X_train, y_train)
-            del X_train
-            gc.collect()
 
+            y_pred_train = model.predict_proba(X_train)[:, 1]
             y_pred_test = model.predict_proba(X_test)[:, 1]
-            del model
 
-        del X_test
+        del X_train, X_test
         gc.collect()
 
-        # Now that heavy matrices are freed, load test_df to save predictions
         test_df = pd.read_csv(test_csv_path, sep="\t")
         test_df[f"LR_{features_suffix}"] = y_pred_test
         test_df.to_csv(test_csv_path, sep="\t", index=False)
         del test_df
 
+        acc_train, auc_train, nll_train, mse_train = compute_metrics(y_pred_train, y_train)
         acc_test, auc_test, nll_test, mse_test = compute_metrics(y_pred_test, y_test)
 
         fold_metrics["auc"].append(auc_test)
@@ -196,7 +328,7 @@ if __name__ == "__main__":
               f"auc_test = {auc_test:.5f}, acc_test = {acc_test:.5f}, "
               f"mse_test = {mse_test:.5f}, nll_test = {nll_test:.5f}")
 
-        del y_train, y_test, y_pred_test
+        del y_train, y_test, y_pred_train, y_pred_test
         gc.collect()
 
     summary_row = {"features": features_suffix}
