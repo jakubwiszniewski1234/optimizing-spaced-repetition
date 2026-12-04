@@ -28,7 +28,7 @@ git clone https://github.com/jakubwiszniewski1234/optimizing-spaced-repetition.g
 ```
 
 Przed uruchomieniem skryptów z folderu `src`, należy najpierw przygotować zbiory danych i zapisać je w folderze `data`. Projekt jest przystosowany do trenowania modeli regresji logistycznej na następujących zbiorach:
-1. [Algebra 2005-2006]([https://pslcdatashop.web.cmu.edu/KDDCup/downloads.jsp](https://pslcdatashop.web.cmu.edu/KDDCup/downloads.jsp "https://pslcdatashop.web.cmu.edu/KDDCup/downloads.jsp")) `algebra05`
+1. [Algebra 2005-2006](https://pslcdatashop.web.cmu.edu/KDDCup/downloads.jsp) `algebra05`
 2. [ASSISTments12](https://sites.google.com/site/assistmentsdata/datasets/2012-13-school-data-with-affect ) `assistments12`
 3. [neurIPS2020](https://www.eedischool.com/projects/neurips-education-challenge) `neurips2020`
 
