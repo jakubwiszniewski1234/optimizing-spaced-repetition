@@ -1,4 +1,4 @@
-# plik sprawdzający czy generowanie qmatrix przebiegło poprawnie
+# skrypt sprawdzający czy generowanie qmatrix przebiegło poprawnie 
 
 import pandas as pd
 from scipy import sparse
@@ -32,7 +32,6 @@ print(f"\nLiczba pytań powiązanych z więcej niż 1 umiejętnością: {multi_s
 
 # 4. Sprawdzenie mechanizmu z encode.py
 try:
-    # Symulacja linijki: skills = Q_mat[df_user[:, 1].astype(int)].copy()
     sample_item_ids = df["item_id"].values[:5]
     extracted_skills = q_mat[sample_item_ids]
     print("\n-> OK: Mechanizm wyciągania wektorów z Q-Matrix dla 'encode.py' działa poprawnie.")

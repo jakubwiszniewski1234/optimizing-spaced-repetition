@@ -1,3 +1,14 @@
+# Skrypt, który losuje jednego ucznia i wyświetla tabelę z jego:
+# - liczbą interakcji,
+# - liczbą dni, podczas których korzystał z programu do nauki,  
+# - liczbą dni, która upłynęła od początku do końca nauki,
+# - średnią ilość interakcji na dzień.
+# 
+# Ten skrypt pozwolił nam obejrzeć jak uczniowie korzystali z systemu. 
+# Na przykład na zbiorze algebra05 można zauważyć, że jedna sesja pracy z programem
+# rzadko przekracza 30 minut, a jeszcze rzadziej 60.
+# Na tej podstawie postanowiliśmy dodać więcej okien czasowych, krótszych od 60 minut, do modelu DAS3H.
+
 import pandas as pd
 import numpy as np
 import os
@@ -7,12 +18,12 @@ import argparse
 DATA_FOLDER = datasets.DATA_FOLDER
 
 parser = argparse.ArgumentParser(description="Analyze interaction time windows for a given dataset.")
-parser.add_argument("--dataset", type=str, required=True, help="Dataset name (e.g., algebra05, neurips2020).")
+parser.add_argument("--dataset", type=str, required=True)
 args = parser.parse_args()
 # Wczytanie danych
 df = pd.read_csv(os.path.join(DATA_FOLDER, args.dataset, "preprocessed_data.csv"), sep="\t")
 
-# Losowanie jednego studenta (możesz ustawić np. seed, żeby powtarzać wynik)
+# Losowanie jednego studenta 
 random_user = np.random.choice(df["user_id"].unique())
 u_df = df[df["user_id"] == random_user].copy().sort_values("timestamp")
 
@@ -29,7 +40,7 @@ daily = u_df.groupby("day").agg(
 # Przerwa w dniach od poprzedniego aktywnego dnia
 daily["przerwa_dni"] = daily["day"].diff().fillna(0).astype(int)
 
-# Najdłuższy ciąg kolejnych dni pod rząd (streak)
+# Najdłuższy ciąg kolejnych dni pod rząd
 streaks = (daily["przerwa_dni"] != 1).cumsum()
 max_streak = daily.groupby(streaks).size().max()
 
