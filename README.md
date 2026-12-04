@@ -1,10 +1,8 @@
 # MODELOWANIE PROCESU UCZENIA SIĘ I ZAPOMINANIA ZA POMOCĄ MODELI LOGISTYCZNYCH W RAMACH FRAMEWORKU KTM
 
 ## O projekcie
-Projekt dotyczy modelowania procesu uczenia się i zapominania w ramach fra-
-meworku Knowledge Tracing Machines (KTM). Porównano wybrane modele
-logistyczne (IRT, PFA, Best-LR, DAS3H) w zadaniu estymacji prawdopodo-
-bieństwa poprawnej odpowiedzi ucznia. Zbadano wpływ charakterystyki zbioru
+Projekt dotyczy modelowania procesu uczenia się i zapominania w ramach frameworku Knowledge Tracing Machines (KTM). Porównano wybrane modele
+logistyczne (IRT, PFA, Best-LR, DAS3H) w zadaniu estymacji prawdopodobieństwa poprawnej odpowiedzi ucznia. Zbadano wpływ charakterystyki zbioru
 danych na skuteczność predykcji oraz zaproponowano modyfikację DAS3H-CJ z
 krótszymi oknami czasowymi dopasowanymi do intensywnych sesji lekcyjnych.
 
